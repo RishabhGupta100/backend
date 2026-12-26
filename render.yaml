@@ -1,0 +1,17 @@
+# Render blueprint for the API. Values marked sync: false are asked for in the Render dashboard.
+services:
+  - type: web
+    name: lookbuy-api
+    runtime: node
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: NODE_VERSION, value: "26" }
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: TRUST_PROXY, value: "1" }
+      - { key: CLIENT_URL, sync: false }
+      - { key: MONGODB_URI, sync: false }
+      - { key: SUPER_ADMIN_EMAIL, sync: false }
+      # Brevo and R2 are set in the admin panel (Settings > Services). They also work as variables here, see .env.example.
