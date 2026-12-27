@@ -4,7 +4,7 @@ import { User } from '../models/index.js'
 
 export const isAdmin = (u) => u?.role === 'admin' || u?.role === 'superadmin'
 
-/** Reads the account fresh on every request, so blocking someone or changing a role applies at once. */
+/** Reads the account  fresh on every request, so blocking someone or changing a role applies at once. */
 export async function loadUser(req, _res, next) {
   req.me = null
   const [type, token] = (req.get('authorization') || '').split(' ')
