@@ -26,6 +26,10 @@ export function createApp() {
   app.disable('x-powered-by')
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
   app.use(cors({ origin: config.clientUrls, methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], maxAge: 86400 }))
+  app.get('/', (_req, res) => {
+    const ok = mongoose.connection.readyState === 1
+    res.status(ok ? 200 : 503).json({ ok, service: 'LookBuy API', message: 'LookBuy backend is running.' })
+  })
   app.get('/api/health', (_req, res) => {
     const ok = mongoose.connection.readyState === 1
     res.status(ok ? 200 : 503).json({ ok })
