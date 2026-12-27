@@ -11,6 +11,7 @@ import { isAdmin, signedIn } from '../middleware/auth.js'
 import { writeLimit } from '../middleware/limits.js'
 import * as v from '../middleware/validate.js'
 import { Booking, Payment, Product, Review, Space, University, User } from '../models/index.js'
+import { notifyCampusAlerts } from './universities.js'
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export const contains = (q) => new RegExp(escape(q), 'i')
@@ -25,6 +26,10 @@ const filters = {
   spaces(q) {
     const f = {}
     if (q.city) f.city = q.city
+    if (q.near) {
+      const terms = q.near.split(',').map((t) => t.trim()).filter((t) => t.length >= 2)
+      if (terms.length) f.$and = [...(f.$and ?? []), { $or: terms.flatMap((t) => [{ city: contains(t) }, { area: contains(t) }]) }]
+    }
     if (q.amenities) f.amenities = { $all: q.amenities }
     if (q.capacity) f.capacity = { $gte: q.capacity }
     if (q.mode) f[`${q.mode}Price`] = { $ne: null }
@@ -96,6 +101,7 @@ export default function listingRoutes(kind) {
   r.post('/', signedIn, writeLimit, v.body(space ? v.space : v.product), async (req, res) => {
     const data = await prepare(req.body)
     const l = await withFiles(data, { owners: [req.me._id], folder: kind }, async () => Model.create({ ...data, owner: req.me._id, status: (await getSettings()).approval[kind] ? 'pending' : 'approved' }))
+    if (!space && l.status === 'approved') notifyCampusAlerts(l).catch(() => {})
     res.status(201).json(await listing(kind, l.toObject(), req.me))
   })
 

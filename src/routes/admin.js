@@ -21,7 +21,7 @@ import { serviceLimit } from '../middleware/limits.js'
 import * as v from '../middleware/validate.js'
 import { AdminLog, Booking, Chat, Message, Payment, Review, Product, Space, University, User, Wallet, Withdrawal } from '../models/index.js'
 import { contains } from './listings.js'
-import { findUniversities, withCounts } from './universities.js'
+import { findUniversities, notifyCampusAlerts, withCounts } from './universities.js'
 
 const r = Router()
 r.use(adminOnly)
@@ -77,9 +77,11 @@ for (const [kind, Model] of [['products', Product], ['spaces', Space]]) {
     need(status !== 'rejected' || reason, 422, 'Tell the owner why you are rejecting this.')
     const l = await Model.findById(req.params.id)
     need(l, 404, "We can't find that listing.")
+    const wasApproved = l.status === 'approved'
     if (clearReports) l.reports = []
     if (status) l.set({ status, reason: status === 'rejected' ? reason : null })
     await l.save()
+    if (kind === 'products' && status === 'approved' && !wasApproved) notifyCampusAlerts(l).catch(() => {})
     const what = `the ${kind === 'spaces' ? 'space' : 'item'} "${l.title}"`
     if (status && !l.owner.equals(req.me._id)) {
       const space = kind === 'spaces'

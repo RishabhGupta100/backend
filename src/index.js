@@ -1,3 +1,4 @@
+import dns from 'node:dns'
 import mongoose from 'mongoose'
 import { createApp } from './app.js'
 import { checkConfig, config, isProd } from './config.js'
@@ -9,6 +10,8 @@ import { cleanUp } from './lib/storage.js'
 
 async function start() {
   checkConfig()
+  // Local Windows DNS can fall back to 127.0.0.1 and refuse SRV lookups for mongodb+srv://.
+  if (!isProd && config.mongoUri.startsWith('mongodb+srv://')) dns.setServers(['8.8.8.8', '1.1.1.1'])
   await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 10000 })
   await Promise.all(Object.values(mongoose.models).map((m) => m.init())) // unique indexes must exist before traffic
   await Promise.all([ensureUniversities(), loadServices()])

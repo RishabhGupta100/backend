@@ -272,3 +272,12 @@ const adminLog = new Schema({
 }, { timestamps: { createdAt: true, updatedAt: false } })
 adminLog.index({ createdAt: -1 })
 export const AdminLog = model('AdminLog', adminLog)
+
+/** One-shot alerts for people waiting on items at an empty campus. */
+const campusAlert = new Schema({
+  university: { type: String, ref: 'University', required: true },
+  email: { type: String, required: true, lowercase: true, trim: true },
+  user: { type: ObjectId, ref: 'User', default: null },
+}, { timestamps: { createdAt: true, updatedAt: false } })
+campusAlert.index({ university: 1, email: 1 }, { unique: true })
+export const CampusAlert = model('CampusAlert', campusAlert)

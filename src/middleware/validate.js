@@ -92,8 +92,9 @@ const page = { limit: z.preprocess((v) => v || undefined, z.coerce.number().int(
 const str = opt(z.string().trim().max(100))
 export const browse = z.object({
   ...page, ids: z.string().max(12000).optional(), q: str, category: str, min: num, max: num, sort: opt(z.enum(['low', 'high', 'new'])).catch(undefined),
-  university: str, condition: csv, city: str, mode: opt(z.enum(['hourly', 'daily'])).catch(undefined), capacity: num, amenities: csv,
+  university: str, condition: csv, city: str, near: str, mode: opt(z.enum(['hourly', 'daily'])).catch(undefined), capacity: num, amenities: csv,
 })
+export const campusAlert = z.object({ email: email.optional() })
 export const uniSearch = z.object({ ...page, q: str })
 const id24 = z.string().regex(/^[a-f\d]{24}$/i, "We can't find that.")
 const which = z.enum(['campus', 'spaces'])
