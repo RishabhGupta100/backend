@@ -1,7 +1,10 @@
+import dns from 'node:dns';
 import mongoose from 'mongoose';
 import { app } from './app.js';
 import { config } from './config.js';
 import { scheduleReminders } from './services/reminders.js';
+
+if (config.mongoUri.startsWith('mongodb+srv://')) dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 8000 }).catch((error) => {
   console.error(`Could not connect to MongoDB. Check MONGODB_URI, or run "npm run db:local".\n${error.message}`);
