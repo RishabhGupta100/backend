@@ -14,7 +14,7 @@ export const hashPassword = (password) => bcrypt.hash(password, COST);
 const dummyHash = bcrypt.hashSync('not-a-real-password', COST);
 export const checkPassword = (password, hash) => bcrypt.compare(password, hash ?? dummyHash).then((ok) => ok && Boolean(hash));
 
-const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: config.isProduction, path: '/' };
+const cookieOptions = { httpOnly: true, sameSite: config.isProduction ? 'none' : 'lax', secure: config.isProduction, path: '/' };
 
 export function startSession(res, kind, account) {
   const days = LIFETIME_DAYS[kind];
