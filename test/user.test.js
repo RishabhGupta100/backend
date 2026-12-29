@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { dates, models, photoForm, providers, start } from './helpers.js';
+import { saveIntegration } from '../src/services/integrations.js';
+import { runReminders } from '../src/services/reminders.js';
+
+let site;
+before(async () => { site = await start(); });
+after(() => site.stop());
+const inDays = (n) => dates.addDays(dates.todayIn(), n);
+const medicine = (change = {}) => ({ name: 'Dolo 650', expiryDate: inDays(200), quantity: 10, ...change });
+const { gemini } = providers.next;
+
+test('scan, save, use, and keep it private', async () => {
+  const { call } = await site.signUp('a@example.com');
+  const off = await call('POST', '/scans', await photoForm());
+  assert.equal(off.body.status, 'off');
+  assert.equal(off.body.images.length, 1);
+
+  await saveIntegration('gemini', { enabled: true, secret: 'gemini-secret-1234', settings: { model: 'gemini-3.5-flash-lite', secondModel: 'gemini-helium', monthlyScanLimit: 4 } });
+  const good = await call('POST', '/scans', await photoForm(2));
+  assert.equal(good.body.status, 'ok');
+  assert.equal(good.body.fields.needsCheck, false);
+  assert.equal(good.body.fields.expiryDate, '2027-08');
+  assert.equal(providers.calls.gemini.length, 1, 'a clear photo costs one call');
+  assert.equal(providers.calls.gemini[0].input.length, 3);
+
+  // Unclear date: the second model is asked, and disagreement needs a person.
+  gemini.push({ ...providers.sampleReading, expiry_confidence: 0.4, expiry_date: '2027-03' }, { ...providers.sampleReading, expiry_confidence: 0.95 });
+  const unclear = await call('POST', '/scans', await photoForm());
+  assert.equal(unclear.body.fields.needsCheck, true);
+  assert.equal(unclear.body.fields.expiryDate, '2027-08');
+
+  gemini.push({ ...providers.sampleReading, is_medicine: false });
+  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'not_medicine');
+  // A provider failure gives the scan back.
+  gemini.push(new Error('overloaded'));
+  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'failed');
+  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'ok');
+  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'limit');
+
+  const bad = new FormData();
+  bad.append('photos', new Blob(['not an image'], { type: 'image/jpeg' }), 'x.jpg');
+  assert.equal((await call('POST', '/scans', bad)).status, 400);
+
+  const image = good.body.images[0];
+  const saved = await call('POST', '/medicines', { name: 'Augmentin 625 Duo', expiryDate: '2027-08', manufactureDate: '2026-02', quantity: 5, images: [image], source: 'scan' });
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.medicine.expiryDate, '2027-08-31');
+  assert.equal((await call('GET', `/images/${image}`)).status, 200);
+
+  const { call: stranger } = await site.signUp('b@example.com');
+  const id = saved.body.medicine.id;
+  assert.equal((await stranger('GET', `/images/${image}`)).status, 404);
+  assert.equal((await stranger('PUT', `/medicines/${id}`, medicine())).status, 404);
+  assert.equal((await stranger('POST', `/medicines/${id}/use`, { quantity: 1 })).status, 404);
+  assert.equal((await stranger('DELETE', `/medicines/${id}`)).status, 404);
+  const stolen = await stranger('POST', '/medicines', medicine({ images: [image] }));
+  assert.deepEqual(stolen.body.medicine.images, []);
+
+  assert.equal((await call('POST', `/medicines/${id}/use`, { quantity: 6 })).status, 400);
+  assert.equal((await call('POST', `/medicines/${id}/use`, { quantity: 2 })).body.medicine.quantity, 3);
+  assert.equal((await call('POST', `/medicines/${id}/use`, { quantity: 3 })).body.medicine.status, 'finished');
+  assert.equal((await call('DELETE', `/medicines/${id}`)).status, 204);
+  assert.equal(await models.Image.countDocuments({ _id: image }), 0);
+});
+
+test('form validation', async () => {
+  const { call } = await site.signUp('v@example.com');
+  for (const change of [{ name: ' ' }, { expiryDate: '2027-02-31' }, { quantity: 0 }, { quantity: '5' }, { manufactureDate: '2029-01', expiryDate: '2028-01' }]) {
+    const res = await call('POST', '/medicines', medicine(change));
+    assert.equal(res.status, 400, JSON.stringify(change));
+    assert.ok(res.body.field);
+  }
+  assert.equal((await call('POST', '/auth/login', { email: { $ne: null }, password: 'x' })).status, 400);
+  assert.equal((await call('POST', '/medicines', medicine(), { origin: 'https://evil.example' })).status, 403);
+});
+
+test('reminders: 7 day default, one email per run, no repeats', async () => {
+  const { call, user } = await site.signUp('r@example.com');
+  assert.deepEqual(user.reminders.daysBefore, [7]);
+  await call('POST', '/medicines', medicine({ name: 'Later', expiryDate: inDays(8) }));
+  const soon = await call('POST', '/medicines', medicine({ name: 'Soon <b>', expiryDate: inDays(7) }));
+  await call('POST', '/medicines', medicine({ name: 'Old', expiryDate: inDays(-3) }));
+  const list = () => call('GET', '/notifications').then((res) => res.body);
+  assert.equal((await list()).unread, 2);
+
+  await saveIntegration('brevo', { enabled: true, secret: 'brevo-secret-1234', settings: { senderEmail: 'hi@example.com', senderName: 'MedShelf' } });
+  const mail = providers.calls.brevo;
+  await runReminders();
+  assert.equal(mail.length, 0, 'unconfirmed addresses get no reminders');
+
+  await models.User.updateOne({ email: 'r@example.com' }, { emailVerified: true });
+  providers.next.brevoFails = true;
+  await runReminders();
+  providers.next.brevoFails = false;
+  await Promise.all([runReminders(), runReminders()]);
+  await runReminders();
+  assert.equal(mail.length, 1, 'retried after a failure, then sent exactly once');
+  assert.match(mail[0].htmlContent, /Soon &lt;b&gt;/);
+  assert.match(mail[0].htmlContent, /Old/);
+  assert.doesNotMatch(mail[0].htmlContent, /Later/);
+  assert.equal((await list()).notifications.length, 2);
+
+  const id = soon.body.medicine.id;
+  assert.equal((await call('POST', `/medicines/${id}/snooze`, { days: 15 })).status, 400);
+  assert.equal((await call('POST', `/medicines/${id}/snooze`, { days: 3 })).status, 200);
+  assert.equal((await list()).unread, 1);
+  await call('PATCH', '/account', { reminders: { daysBefore: [30, 7], email: true } });
+  assert.equal((await list()).unread, 2, 'a wider window picks up "Later"');
+  await call('POST', '/notifications/read', {});
+  assert.equal((await list()).unread, 0);
+});
+
+test('email codes and password reset', async () => {
+  const mail = providers.calls.brevo;
+  mail.length = 0;
+  const { call } = await site.signUp('c@example.com');
+  const code = () => mail.at(-1).subject.slice(0, 6);
+  assert.equal((await call('POST', '/auth/verify', { code: code() })).body.user.emailVerified, true);
+
+  const anyone = site.client();
+  assert.equal((await anyone('POST', '/auth/forgot', { email: 'nobody@example.com' })).status, 200);
+  await anyone('POST', '/auth/forgot', { email: 'c@example.com' });
+  while (mail.length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+  const wrong = code() === '000000' ? '000001' : '000000';
+  const reset = (value) => anyone('POST', '/auth/reset', { email: 'c@example.com', code: value, password: 'new-password-1' });
+  assert.equal((await reset(wrong)).status, 400);
+  assert.equal((await reset(code())).status, 200);
+  assert.equal((await reset(code())).status, 400, 'a code works once');
+  assert.equal((await call('GET', '/auth/me')).status, 401, 'other devices are signed out');
+
+  await anyone('POST', '/medicines', medicine());
+  assert.equal((await anyone('POST', '/account/delete', { password: 'wrong' })).status, 400);
+  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1' })).status, 204);
+  assert.equal((await anyone('GET', '/auth/me')).status, 401);
+});
+
+test('a code stops working after five wrong tries', async () => {
+  const { call } = await site.signUp('g@example.com');
+  const code = providers.calls.brevo.at(-1).subject.slice(0, 6);
+  const wrong = code === '111111' ? '222222' : '111111';
+  for (let i = 0; i < 5; i += 1) await call('POST', '/auth/verify', { code: wrong });
+  assert.equal((await call('POST', '/auth/verify', { code })).status, 400);
+});
