@@ -5,7 +5,7 @@ import { addDays, daysBetween, resolvePrintedDate, todayIn } from '../lib/dates.
 import { badRequest, notFound } from '../lib/errors.js';
 import { limit, objectId, parse } from '../middleware/index.js';
 import { Image, Medicine, Notification, Scan, User } from '../models/index.js';
-import { AGENT, runAgent } from '../agent/index.js';
+import { AGENT, evaluateSeen } from '../agent/index.js';
 import { attachImages, preparePhoto } from '../services/images.js';
 import { createDueNotifications } from '../services/reminders.js';
 import { FORMS, loadVision, readMedicine } from '../services/vision.js';
@@ -28,6 +28,17 @@ async function takeScan(user, monthlyLimit) {
   return taken.modifiedCount === 1;
 }
 
+const ocrLineSchema = z.object({
+  text: z.string().max(400),
+  score: z.number().min(0).max(1),
+  turn: z.number().refine((v) => [0, 90, 180, 270].includes(v)),
+  height: z.number().min(0).max(10),
+  x: z.tuple([z.number(), z.number()]),
+  y: z.number(),
+  box: z.object({ left: z.number(), right: z.number(), top: z.number(), bottom: z.number() }),
+});
+const agentLinesSchema = z.array(z.array(z.array(ocrLineSchema).max(300)).max(4)).max(3);
+
 scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (req, res) => {
   if (!req.files?.length) throw badRequest('Add at least one photo.');
   const photos = await Promise.all(req.files.map((file) => preparePhoto(file.buffer)));
@@ -39,13 +50,20 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
   const usage = { model: AGENT };
   const errors = [];
 
-  // MedShelf's own agent reads first. Gemini is only asked, if it is set up, when the agent is unsure.
+  // OCR runs in the user's browser and sends the text lines here for rule evaluation.
+  // Gemini is only asked, if it is set up, when the agent is unsure.
   let own = null;
-  try {
-    own = await runAgent(reading);
-  } catch (error) {
-    console.error('Agent failed:', error.message);
-    errors.push(error.message);
+  if (typeof req.body?.agentLines === 'string' && req.body.agentLines.trim()) {
+    try {
+      const parsed = agentLinesSchema.safeParse(JSON.parse(req.body.agentLines));
+      if (parsed.success) own = evaluateSeen(parsed.data);
+      else errors.push('Invalid agent lines payload.');
+    } catch (error) {
+      console.error('Agent evaluation failed:', error.message);
+      errors.push(error.message);
+    }
+  } else if (typeof req.body?.agentError === 'string' && req.body.agentError.trim()) {
+    errors.push(req.body.agentError.slice(0, 200));
   }
   let fields = own?.isMedicine || own?.fields.expiryDate ? own.fields : null;
   let sure = own?.sure ?? false;

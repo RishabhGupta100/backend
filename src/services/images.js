@@ -2,6 +2,9 @@ import sharp from 'sharp';
 import { Image } from '../models/index.js';
 import { badRequest } from '../lib/errors.js';
 
+sharp.concurrency(1);
+sharp.cache(false);
+
 /** Checks the upload really is an image, then makes a sharp copy for the AI and a small one to keep. */
 export async function preparePhoto(buffer) {
   try {
