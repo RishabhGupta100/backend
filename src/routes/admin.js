@@ -120,7 +120,7 @@ adminRoutes.get('/overview', allow('overview.read'), async (req, res) => {
       const date = addDays(from, index);
       return { date, scans: scanMap.get(date) ?? 0, users: userMap.get(date) ?? 0 };
     }),
-    setup: integrations.filter((item) => !item.planned && !(item.hasSecret && item.enabled)).map((item) => ({ id: item.id, name: item.name, purpose: item.purpose })),
+    setup: integrations.filter((item) => !item.planned && !item.optional && !(item.hasSecret && item.enabled)).map((item) => ({ id: item.id, name: item.name, purpose: item.purpose })),
   });
 });
 

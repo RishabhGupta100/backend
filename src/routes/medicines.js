@@ -5,6 +5,7 @@ import { addDays, daysBetween, resolvePrintedDate, todayIn } from '../lib/dates.
 import { badRequest, notFound } from '../lib/errors.js';
 import { limit, objectId, parse } from '../middleware/index.js';
 import { Image, Medicine, Notification, Scan, User } from '../models/index.js';
+import { AGENT, runAgent } from '../agent/index.js';
 import { attachImages, preparePhoto } from '../services/images.js';
 import { createDueNotifications } from '../services/reminders.js';
 import { FORMS, loadVision, readMedicine } from '../services/vision.js';
@@ -34,22 +35,56 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
   // The photos are kept whatever happens next, so the user can always fill the form in by hand.
   const answer = (status, message = '', fields = null) => res.json({ images: saved.map((image) => image._id), status, message, fields });
 
-  const vision = await loadVision();
-  if (!vision) return answer('off', 'Photo reading is not set up on this site yet. Type the details from the pack below.');
-  if (!(await takeScan(req.user, vision.settings.monthlyScanLimit))) {
-    return answer('limit', 'You have used all your scans for this month. You can still type the details below.');
-  }
+  const reading = photos.map((photo) => photo.forReading);
+  const usage = { model: AGENT };
+  const errors = [];
+
+  // MedShelf's own agent reads first. Gemini is only asked, if it is set up, when the agent is unsure.
+  let own = null;
   try {
-    const { isMedicine, fields, usage } = await readMedicine(vision, photos.map((photo) => photo.forReading));
-    await Scan.create({ user: req.user._id, ok: isMedicine, lowConfidence: fields?.needsCheck ?? false, ...usage });
-    if (!isMedicine) return answer('not_medicine', 'No medicine was found in this photo. Try again closer to the pack, or type the details below.');
-    return answer('ok', '', fields);
+    own = await runAgent(reading);
   } catch (error) {
-    console.error('Scan failed:', error.message);
-    await User.updateOne({ _id: req.user._id, 'scanUsage.count': { $gt: 0 } }, { $inc: { 'scanUsage.count': -1 } });
-    await Scan.create({ user: req.user._id, ok: false, model: vision.settings.model, error: error.message.slice(0, 300) });
-    return answer('failed', 'The photo could not be read just now. Try again, or type the details below.');
+    console.error('Agent failed:', error.message);
+    errors.push(error.message);
   }
+  let fields = own?.isMedicine || own?.fields.expiryDate ? own.fields : null;
+  let sure = own?.sure ?? false;
+  let limited = false;
+  let rejected = false;
+  const vision = sure ? null : await loadVision();
+  if (vision) {
+    if (await takeScan(req.user, vision.settings.monthlyScanLimit)) {
+      try {
+        const answered = await readMedicine(vision, reading);
+        Object.assign(usage, answered.usage);
+        rejected = !answered.isMedicine;
+        if (answered.isMedicine) {
+          const doubt = own?.fields.expiryDate && answered.fields.expiryDate && own.fields.expiryDate !== answered.fields.expiryDate;
+          fields = answered.fields;
+          if (doubt) Object.assign(fields, { needsCheck: true, reasons: [...new Set([...fields.reasons, 'The printed expiry date is hard to read.'])] });
+          sure = Boolean(fields.name) && !fields.needsCheck;
+        }
+      } catch (error) {
+        console.error('Scan failed:', error.message);
+        errors.push(error.message);
+        await User.updateOne({ _id: req.user._id, 'scanUsage.count': { $gt: 0 } }, { $inc: { 'scanUsage.count': -1 } });
+      }
+    } else limited = true;
+  }
+
+  const medicine = sure && !rejected ? await autoSave(req.user, fields, saved.map((image) => image._id)) : null;
+  await Scan.create({ user: req.user._id, ok: Boolean(fields) && !rejected, lowConfidence: fields?.needsCheck ?? false, autoSaved: Boolean(medicine?.created), ...usage, error: errors.join(' | ').slice(0, 300) || undefined });
+  if (medicine?.created) {
+    return res.status(201).json({ images: [], status: 'saved', message: '', fields: null, medicine: present(medicine.created, todayIn(req.user.timezone)) });
+  }
+  if (medicine?.existing) {
+    return answer('ok', `This batch is already on your shelf, with ${medicine.existing.quantity} ${medicine.existing.unit} left. Save it again only if this is new stock.`, fields);
+  }
+  if (rejected) return answer('not_medicine', 'No medicine was found in this photo. Try again closer to the pack, or type the details below.');
+  if (fields) return answer('ok', fields.name && !own?.nameClear && !sure ? 'Check the medicine name as well. It was not clear which text on the pack is the name.' : '', fields);
+  if (limited) return answer('limit', 'This photo could not be read, and you have used this month\'s extra reads. Type the details below.');
+  if (errors.length) return answer('failed', 'The photo could not be read just now. Try again, or type the details below.');
+  return answer('not_medicine', 'No medicine details were found in this photo. Try again closer to the pack, or type the details below.');
 });
 
 // ---- Images ------------------------------------------------------------------------------------
@@ -103,6 +138,27 @@ const present = (medicine, today) => {
   return { ...rest, id: rest._id, daysLeft: daysBetween(today, rest.expiryDate) };
 };
 
+async function addMedicine(user, document, imageIds, source) {
+  const images = await attachImages(user._id, imageIds);
+  const medicine = await Medicine.create({ ...document, user: user._id, images, source });
+  await createDueNotifications(user, [medicine]);
+  return medicine;
+}
+
+const UNIT_FOR = { syrup: 'bottles', drops: 'bottles', injection: 'vials', vial: 'vials', cream: 'tubes', inhaler: 'pieces', powder: 'boxes', device: 'pieces' };
+
+/** Saves what the agent read, as one pack. The person sets the real quantity on the next screen. */
+async function autoSave(user, { name, composition, form, manufacturer, batchNo, manufactureDate, expiryDate, mrp }, imageIds) {
+  const body = medicineSchema.safeParse({ name, composition, form, manufacturer, batchNo, manufactureDate, expiryDate, mrp, quantity: 1, unit: UNIT_FOR[form] ?? 'strips' });
+  if (!body.success) return null;
+  const document = toDocument(body.data);
+  if (document.batchNo) {
+    const existing = await Medicine.findOne({ user: user._id, status: 'active', batchNo: document.batchNo, expiryDate: document.expiryDate, name: document.name });
+    if (existing) return { existing };
+  }
+  return { created: await addMedicine(user, document, imageIds, 'agent') };
+}
+
 export const medicineRoutes = Router();
 
 const findOwned = async (req) => {
@@ -124,11 +180,7 @@ medicineRoutes.post('/', async (req, res) => {
     req.body,
   );
   if (body.quantity <= 0) throw Object.assign(badRequest('Enter how many you have.'), { field: 'quantity' });
-  const document = toDocument(body);
-  const images = await attachImages(req.user._id, ids);
-  const medicine = await Medicine.create({ ...document, user: req.user._id, images, source });
-  await createDueNotifications(req.user, [medicine]);
-  reply(req, res, medicine, 201);
+  reply(req, res, await addMedicine(req.user, toDocument(body), ids, source), 201);
 });
 
 medicineRoutes.put('/:id', async (req, res) => {

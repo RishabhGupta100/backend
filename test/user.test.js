@@ -14,14 +14,14 @@ const { gemini } = providers.next;
 test('scan, save, use, and keep it private', async () => {
   const { call } = await site.signUp('a@example.com');
   const off = await call('POST', '/scans', await photoForm());
-  assert.equal(off.body.status, 'off');
+  assert.equal(off.body.status, 'not_medicine', 'works without any AI key');
   assert.equal(off.body.images.length, 1);
 
   await saveIntegration('gemini', { enabled: true, secret: 'gemini-secret-1234', settings: { model: 'gemini-3.5-flash-lite', secondModel: 'gemini-helium', monthlyScanLimit: 4 } });
   const good = await call('POST', '/scans', await photoForm(2));
-  assert.equal(good.body.status, 'ok');
-  assert.equal(good.body.fields.needsCheck, false);
-  assert.equal(good.body.fields.expiryDate, '2027-08');
+  assert.equal(good.body.status, 'saved', 'a clear reading is saved without a form');
+  assert.equal(good.body.medicine.expiryDate, '2027-08-31');
+  assert.equal(good.body.medicine.quantity, 1);
   assert.equal(providers.calls.gemini.length, 1, 'a clear photo costs one call');
   assert.equal(providers.calls.gemini[0].input.length, 3);
 
@@ -36,14 +36,16 @@ test('scan, save, use, and keep it private', async () => {
   // A provider failure gives the scan back.
   gemini.push(new Error('overloaded'));
   assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'failed');
-  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'ok');
+  const repeat = await call('POST', '/scans', await photoForm());
+  assert.equal(repeat.body.status, 'ok', 'the same batch is not saved twice');
+  assert.match(repeat.body.message, /already on your shelf/);
   assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'limit');
 
   const bad = new FormData();
   bad.append('photos', new Blob(['not an image'], { type: 'image/jpeg' }), 'x.jpg');
   assert.equal((await call('POST', '/scans', bad)).status, 400);
 
-  const image = good.body.images[0];
+  const image = unclear.body.images[0];
   const saved = await call('POST', '/medicines', { name: 'Augmentin 625 Duo', expiryDate: '2027-08', manufactureDate: '2026-02', quantity: 5, images: [image], source: 'scan' });
   assert.equal(saved.status, 201);
   assert.equal(saved.body.medicine.expiryDate, '2027-08-31');

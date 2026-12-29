@@ -8,13 +8,14 @@ const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 export const PROVIDERS = {
   gemini: {
     name: 'Google Gemini',
-    purpose: 'Reads medicine photos',
+    optional: true,
+    purpose: 'Helps when MedShelf\'s own reader is unsure',
     secretLabel: 'API key',
     keyUrl: 'https://aistudio.google.com/api-keys',
     fields: [
-      { key: 'model', label: 'Main model', default: 'gemini-3.5-flash-lite', pattern: /^[a-z0-9.-]{3,60}$/, help: 'Used for every scan.' },
+      { key: 'model', label: 'Main model', default: 'gemini-3.5-flash-lite', pattern: /^[a-z0-9.-]{3,60}$/, help: 'Asked only when the built-in reader is unsure of the name or expiry date.' },
       { key: 'secondModel', label: 'Second opinion model', default: 'gemini-helium', optional: true, pattern: /^[a-z0-9.-]{3,60}$/, help: 'Re-reads a photo only when the expiry date is unclear. Costs more per scan. Leave empty to turn it off.' },
-      { key: 'monthlyScanLimit', label: 'Scans per user each month', type: 'number', default: 300, min: 1, max: 100000, help: 'Keeps the AI bill predictable.' },
+      { key: 'monthlyScanLimit', label: 'Gemini reads per user each month', type: 'number', default: 300, min: 1, max: 100000, help: 'Keeps the AI bill predictable.' },
     ],
     async check(secret, settings) {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}`, {
@@ -96,6 +97,7 @@ export async function describeIntegrations() {
       name: provider.name,
       purpose: provider.purpose,
       planned: Boolean(provider.planned),
+      optional: Boolean(provider.optional),
       secretLabel: provider.secretLabel,
       keyUrl: provider.keyUrl,
       fields: provider.fields.map(({ pattern, ...field }) => field),
