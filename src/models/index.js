@@ -1,0 +1,157 @@
+import mongoose from 'mongoose';
+import { ROLES } from '../lib/roles.js';
+import { DEFAULT_TIMEZONE } from '../lib/dates.js';
+
+const { Schema, model } = mongoose;
+const { ObjectId } = Schema.Types;
+const timestamps = { timestamps: true };
+
+const userSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    email: { type: String, required: true, unique: true },
+    businessName: { type: String, default: '' },
+    businessType: { type: String, enum: ['clinic', 'pharmacy', 'nursing_home', 'lab', 'home', 'other'], default: 'clinic' },
+    phone: { type: String, default: '' },
+    passwordHash: { type: String, required: true, select: false },
+    tokenVersion: { type: Number, default: 0 },
+    status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+    emailVerified: { type: Boolean, default: false },
+    code: { type: { purpose: String, hash: String, expiresAt: Date, attempts: Number, sentAt: Date }, select: false, _id: false },
+    timezone: { type: String, default: DEFAULT_TIMEZONE },
+    reminders: {
+      daysBefore: { type: [Number], default: [7] },
+      email: { type: Boolean, default: true },
+    },
+    scanUsage: { month: { type: String, default: '' }, count: { type: Number, default: 0 } },
+    lastSeenAt: Date,
+  },
+  timestamps,
+);
+userSchema.index({ createdAt: -1 });
+
+const medicineSchema = new Schema(
+  {
+    user: { type: ObjectId, ref: 'User', required: true },
+    name: { type: String, required: true },
+    composition: { type: String, default: '' },
+    form: { type: String, default: 'other' },
+    manufacturer: { type: String, default: '' },
+    batchNo: { type: String, default: '' },
+    manufactureDate: { type: String, default: null },
+    manufacturePrecision: { type: String, enum: ['day', 'month'], default: 'month' },
+    expiryDate: { type: String, required: true },
+    expiryPrecision: { type: String, enum: ['day', 'month'], default: 'month' },
+    quantity: { type: Number, required: true, min: 0 },
+    unit: { type: String, default: 'strips' },
+    mrp: { type: Number, default: null },
+    supplier: { type: String, default: '' },
+    location: { type: String, default: '' },
+    notes: { type: String, default: '' },
+    images: [{ type: ObjectId, ref: 'Image' }],
+    source: { type: String, enum: ['agent', 'scan', 'manual'], default: 'manual' },
+    status: { type: String, enum: ['active', 'finished'], default: 'active' },
+    reminderDays: { type: Number, default: null },
+    snoozedUntil: { type: String, default: null },
+  },
+  timestamps,
+);
+medicineSchema.index({ user: 1, status: 1, expiryDate: 1 });
+
+const imageSchema = new Schema(
+  {
+    user: { type: ObjectId, ref: 'User', required: true, index: true },
+    data: { type: Buffer, required: true },
+    attached: { type: Boolean, default: false },
+  },
+  timestamps,
+);
+// Photos from scans that were never saved are removed after a day.
+imageSchema.index({ createdAt: 1 }, { expireAfterSeconds: 86_400, partialFilterExpression: { attached: false } });
+
+const scanSchema = new Schema(
+  {
+    user: { type: ObjectId, ref: 'User', required: true, index: true },
+    model: String,
+    ok: Boolean,
+    autoSaved: { type: Boolean, default: false },
+    usedSecondModel: { type: Boolean, default: false },
+    lowConfidence: { type: Boolean, default: false },
+    inputTokens: { type: Number, default: 0 },
+    outputTokens: { type: Number, default: 0 },
+    error: String,
+  },
+  { ...timestamps, suppressReservedKeysWarning: true },
+);
+scanSchema.index({ createdAt: -1 });
+
+const notificationSchema = new Schema(
+  {
+    user: { type: ObjectId, ref: 'User', required: true },
+    medicine: { type: ObjectId, ref: 'Medicine', required: true },
+    // One notification per medicine, expiry date and stage, however often the job runs.
+    key: { type: String, required: true, unique: true },
+    kind: { type: String, enum: ['expiring', 'expired'], required: true },
+    medicineName: String,
+    expiryDate: String,
+    daysLeft: Number,
+    readAt: { type: Date, default: null },
+    email: {
+      status: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'skipped'], default: 'pending' },
+      batch: String,
+      claimedAt: Date,
+      attempts: { type: Number, default: 0 },
+    },
+  },
+  timestamps,
+);
+notificationSchema.index({ user: 1, createdAt: -1 });
+notificationSchema.index({ medicine: 1 });
+
+const adminSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    email: { type: String, required: true, unique: true },
+    role: { type: String, enum: Object.keys(ROLES), required: true },
+    status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+    passwordHash: { type: String, required: true, select: false },
+    mustChangePassword: { type: Boolean, default: false },
+    tokenVersion: { type: Number, default: 0 },
+    lastLoginAt: Date,
+  },
+  timestamps,
+);
+
+const integrationSchema = new Schema(
+  {
+    provider: { type: String, required: true, unique: true },
+    enabled: { type: Boolean, default: true },
+    settings: { type: Object, default: {} },
+    secret: { type: String, default: null, select: false },
+    secretHint: { type: String, default: '' },
+    lastCheck: { type: { ok: Boolean, message: String, at: Date }, _id: false },
+  },
+  { ...timestamps, minimize: false },
+);
+
+const auditSchema = new Schema(
+  {
+    admin: { type: ObjectId, ref: 'Admin' },
+    adminEmail: String,
+    action: { type: String, required: true },
+    target: String,
+    details: String,
+    ip: String,
+  },
+  timestamps,
+);
+auditSchema.index({ createdAt: -1 });
+
+export const User = model('User', userSchema);
+export const Medicine = model('Medicine', medicineSchema);
+export const Image = model('Image', imageSchema);
+export const Scan = model('Scan', scanSchema);
+export const Notification = model('Notification', notificationSchema);
+export const Admin = model('Admin', adminSchema);
+export const Integration = model('Integration', integrationSchema);
+export const AuditLog = model('AuditLog', auditSchema);

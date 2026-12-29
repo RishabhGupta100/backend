@@ -1,0 +1,34 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express from 'express';
+import helmet from 'helmet';
+import { config } from './config.js';
+import { ApiError } from './lib/errors.js';
+import { handleErrors, limit, requireUser, sameOrigin } from './middleware/index.js';
+import { accountRoutes } from './routes/account.js';
+import { adminRoutes } from './routes/admin.js';
+import { authRoutes } from './routes/auth.js';
+import { imageRoutes, medicineRoutes, notificationRoutes, scanRoutes } from './routes/medicines.js';
+
+export const app = express();
+app.set('trust proxy', config.trustProxy);
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
+app.use(cors({ origin: config.clientUrls, credentials: true }));
+app.use(sameOrigin);
+app.use(express.json({ limit: '100kb' }));
+app.use(cookieParser());
+app.use('/api', limit(600, 5), (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.use('/api/auth', authRoutes);
+app.use('/api/account', requireUser, accountRoutes);
+app.use('/api/scans', requireUser, scanRoutes);
+app.use('/api/images', requireUser, imageRoutes);
+app.use('/api/medicines', requireUser, medicineRoutes);
+app.use('/api/notifications', requireUser, notificationRoutes);
+app.use('/api/admin', adminRoutes);
+app.use((req, res, next) => next(new ApiError(404, 'Not found.')));
+app.use(handleErrors);
