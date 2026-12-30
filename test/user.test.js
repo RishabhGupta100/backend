@@ -41,6 +41,13 @@ test('scan, save, use, and keep it private', async () => {
   assert.match(repeat.body.message, /already on your shelf/);
   assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'limit');
 
+  // Switched off again: the saved key is not used, and the agent reads.
+  const before = providers.calls.gemini.length;
+  await saveIntegration('gemini', { enabled: false, settings: { model: 'gemini-3.5-flash-lite', monthlyScanLimit: 4 } });
+  assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'not_medicine');
+  assert.equal(providers.calls.gemini.length, before);
+  assert.equal((await models.Scan.findOne().sort({ _id: -1 })).model, 'medshelf-agent');
+
   const bad = new FormData();
   bad.append('photos', new Blob(['not an image'], { type: 'image/jpeg' }), 'x.jpg');
   assert.equal((await call('POST', '/scans', bad)).status, 400);

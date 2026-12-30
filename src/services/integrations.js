@@ -1,30 +1,50 @@
 import { Integration } from '../models/index.js';
 import { decrypt, encrypt } from '../lib/crypto.js';
 import { badRequest, notFound } from '../lib/errors.js';
+import { testVision, THINKING } from './vision.js';
 
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
+const NOT_A_READER = /tts|audio|live|embedding|-image|computer-use|robotics|aqa|veo|imagen/;
+// Shown until a key is saved. After that the list comes from Google.
+const MODELS = [
+  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
+  { value: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite' },
+  { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { value: 'gemini-helium', label: 'Gemini Helium' },
+];
 
 /** Everything the admin panel needs to draw the form for a provider, and to check its key. */
 export const PROVIDERS = {
   gemini: {
     name: 'Google Gemini',
     optional: true,
-    purpose: 'Helps when MedShelf\'s own reader is unsure',
+    purpose: 'Reads medicine photos in place of MedShelf\'s own agent',
+    switchLabel: 'Use an API key to read photos',
+    switchHelp: 'On: every photo is sent to Google Gemini with your key. Off: MedShelf\'s own agent reads photos on this server, and no key is used.',
     secretLabel: 'API key',
     keyUrl: 'https://aistudio.google.com/api-keys',
     fields: [
-      { key: 'model', label: 'Main model', default: 'gemini-3.5-flash-lite', pattern: /^[a-z0-9.-]{3,60}$/, help: 'Asked only when the built-in reader is unsure of the name or expiry date.' },
-      { key: 'secondModel', label: 'Second opinion model', default: 'gemini-helium', optional: true, pattern: /^[a-z0-9.-]{3,60}$/, help: 'Re-reads a photo only when the expiry date is unclear. Costs more per scan. Leave empty to turn it off.' },
-      { key: 'monthlyScanLimit', label: 'Gemini reads per user each month', type: 'number', default: 300, min: 1, max: 100000, help: 'Keeps the AI bill predictable.' },
+      { key: 'model', label: 'Model', type: 'select', options: MODELS, default: 'gemini-3.5-flash-lite', pattern: /^[a-z0-9.-]{3,60}$/, help: 'Reads every photo. Lite models cost the least.' },
+      { key: 'secondModel', label: 'Second opinion model', type: 'select', options: MODELS, default: 'gemini-helium', optional: true, pattern: /^[a-z0-9.-]{3,60}$/, help: 'Re-reads a photo only when the expiry date is unclear. Costs more per scan. Choose None to turn it off.' },
+      { key: 'monthlyScanLimit', label: 'Photo reads per user each month', type: 'number', default: 300, min: 1, max: 100000, help: 'Keeps the AI bill predictable.' },
     ],
     async check(secret, settings) {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}`, {
-        headers: { 'x-goog-api-key': secret },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (res.ok) return `Key works. ${settings.model} is available.`;
-      if (res.status === 404) throw new Error(`Google does not recognise the model "${settings.model}".`);
-      throw new Error(`Google rejected the key (status ${res.status}).`);
+      const { model, secondModel } = settings;
+      await testVision(secret, model, THINKING.main);
+      if (!secondModel || secondModel === model) return `Key works. ${model} can read photos.`;
+      await testVision(secret, secondModel, THINKING.second);
+      return `Key works. ${model} and ${secondModel} can read photos.`;
+    },
+    async listModels(secret) {
+      const res = await fetch(`${GEMINI}?pageSize=1000`, { headers: { 'x-goog-api-key': secret }, signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new Error(`Google rejected the key (status ${res.status}).`);
+      const { models = [] } = await res.json();
+      return models
+        .map((model) => ({ value: model.name.replace(/^models\//, ''), label: model.displayName || model.name, methods: model.supportedGenerationMethods }))
+        .filter(({ value, methods }) => value.startsWith('gemini-') && !NOT_A_READER.test(value) && (!methods || methods.includes('generateContent')))
+        .map(({ value, label }) => ({ value, label }));
     },
   },
   brevo: {
@@ -76,10 +96,10 @@ const withDefaults = (provider, saved = {}) =>
   Object.fromEntries(provider.fields.map((field) => [field.key, saved[field.key] ?? field.default]));
 
 /** Settings plus the decrypted key, or null when the provider is off or has no key. */
-export async function loadIntegration(id) {
+export async function loadIntegration(id, { evenIfOff = false } = {}) {
   const provider = getProvider(id);
   const doc = await Integration.findOne({ provider: id }).select('+secret').lean();
-  if (!doc?.enabled || !doc.secret) return null;
+  if (!doc?.secret || !(doc.enabled || evenIfOff)) return null;
   try {
     return { settings: withDefaults(provider, doc.settings), secret: decrypt(doc.secret) };
   } catch {
@@ -98,6 +118,9 @@ export async function describeIntegrations() {
       purpose: provider.purpose,
       planned: Boolean(provider.planned),
       optional: Boolean(provider.optional),
+      switchLabel: provider.switchLabel ?? 'Turned on',
+      switchHelp: provider.switchHelp ?? '',
+      liveModels: Boolean(provider.listModels),
       secretLabel: provider.secretLabel,
       keyUrl: provider.keyUrl,
       fields: provider.fields.map(({ pattern, ...field }) => field),
@@ -154,4 +177,17 @@ export async function checkIntegration(id) {
   result.at = new Date();
   await Integration.updateOne({ provider: id }, { $set: { lastCheck: result } });
   return result;
+}
+
+/** The models the saved key can use, for the drop-downs in the admin panel. */
+export async function listModels(id) {
+  const provider = getProvider(id);
+  const loaded = provider.listModels && (await loadIntegration(id, { evenIfOff: true }));
+  if (!loaded) throw badRequest('Save a key first.');
+  try {
+    return await provider.listModels(loaded.secret);
+  } catch (error) {
+    console.error(`Listing ${id} models failed:`, error.message);
+    throw badRequest('The list of models could not be loaded from Google. Check the key.');
+  }
 }

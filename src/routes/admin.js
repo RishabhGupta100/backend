@@ -7,7 +7,7 @@ import { ApiError, badRequest, notFound } from '../lib/errors.js';
 import { ROLES } from '../lib/roles.js';
 import { allow, audit, limit, objectId, parse, requireAdmin } from '../middleware/index.js';
 import { Admin, AuditLog, Medicine, Notification, Scan, User } from '../models/index.js';
-import { checkIntegration, describeIntegrations, getProvider, saveIntegration } from '../services/integrations.js';
+import { checkIntegration, describeIntegrations, getProvider, listModels, saveIntegration } from '../services/integrations.js';
 import { runReminders } from '../services/reminders.js';
 import { deleteUserData } from '../services/users.js';
 import { email } from './auth.js';
@@ -202,8 +202,12 @@ adminRoutes.put('/integrations/:id', allow('integrations.manage'), async (req, r
     req.body,
   );
   await saveIntegration(req.params.id, body);
-  await audit(req, 'Updated integration', name, body.secret ? 'Key replaced' : 'Settings only');
+  await audit(req, 'Updated integration', name, `${body.secret ? 'Key replaced' : 'Settings only'}, turned ${body.enabled ? 'on' : 'off'}`);
   res.json({ integrations: await describeIntegrations() });
+});
+
+adminRoutes.get('/integrations/:id/models', allow('integrations.manage'), async (req, res) => {
+  res.json({ models: await listModels(req.params.id) });
 });
 
 adminRoutes.post('/integrations/:id/check', allow('integrations.manage'), limit(20, 5), async (req, res) => {

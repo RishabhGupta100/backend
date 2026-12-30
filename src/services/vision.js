@@ -1,9 +1,11 @@
+import sharp from 'sharp';
 import { z } from 'zod';
 import { resolvePrintedDate } from '../lib/dates.js';
 import { loadIntegration } from './integrations.js';
 
 export const FORMS = ['tablet', 'capsule', 'syrup', 'injection', 'vial', 'cream', 'drops', 'inhaler', 'powder', 'device', 'other'];
 const LOW_CONFIDENCE = 0.8;
+export const THINKING = { main: 'minimal', second: 'low' };
 const text = (description) => ({ type: 'string', description });
 
 const responseSchema = {
@@ -110,6 +112,12 @@ export function toFields(raw, photoCount) {
   };
 }
 
+/** Sends one tiny blank picture, which proves that the key and the model really can read photos the way a scan does. */
+export async function testVision(secret, model, thinking) {
+  const blank = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+  await callGemini({ secret, model, photos: [blank], thinking });
+}
+
 export const loadVision = () => loadIntegration('gemini');
 
 /** Reads with the cheap model first and only pays for the second one when the expiry date is in doubt. */
@@ -122,13 +130,13 @@ export async function readMedicine({ secret, settings }, photos) {
     return answer.result;
   };
 
-  let raw = await run(settings.model, 'minimal');
+  let raw = await run(settings.model, THINKING.main);
   if (!raw.is_medicine) return { isMedicine: false, fields: null, usage };
   let fields = toFields(raw, photos.length);
 
   if (fields.needsCheck && settings.secondModel && settings.secondModel !== settings.model) {
     try {
-      const second = await run(settings.secondModel, 'low');
+      const second = await run(settings.secondModel, THINKING.second);
       usage.usedSecondModel = true;
       if (second.is_medicine) {
         const better = toFields(second, photos.length);

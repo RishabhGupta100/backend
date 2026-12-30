@@ -10,9 +10,11 @@ export const sampleReading = {
 };
 
 globalThis.fetch = async (url, options = {}) => {
-  const { hostname, pathname } = new URL(url);
+  const { hostname } = new URL(url);
   if (hostname === 'generativelanguage.googleapis.com') {
-    if (options.method !== 'POST') return Response.json({ name: pathname });
+    if (options.method !== 'POST') {
+      return Response.json({ models: ['gemini-3.5-flash-lite', 'gemini-9-flash', 'gemini-9-flash-tts', 'text-embedding-9'].map((id) => ({ name: `models/${id}`, displayName: id, supportedGenerationMethods: ['generateContent'] })) });
+    }
     calls.gemini.push(JSON.parse(options.body));
     const reading = next.gemini.shift() ?? sampleReading;
     if (reading instanceof Error) return Response.json({ error: { message: reading.message } }, { status: 500 });

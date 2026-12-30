@@ -39,40 +39,40 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
   const usage = { model: AGENT };
   const errors = [];
 
-  // MedShelf's own agent reads first. Gemini is only asked, if it is set up, when the agent is unsure.
-  let own = null;
-  try {
-    own = await runAgent(reading);
-  } catch (error) {
-    console.error('Agent failed:', error.message);
-    errors.push(error.message);
-  }
-  let fields = own?.isMedicine || own?.fields.expiryDate ? own.fields : null;
-  let sure = own?.sure ?? false;
-  let limited = false;
+  // The switch in Admin > Integrations decides who reads: Gemini when it is on, MedShelf's own agent when it is off.
+  // Neither stands in for the other, so a server too small for the agent can run on Gemini alone.
+  const vision = await loadVision();
+  let fields = null;
+  let sure = false;
+  let nameClear = true;
   let rejected = false;
-  const vision = sure ? null : await loadVision();
   if (vision) {
-    if (await takeScan(req.user, vision.settings.monthlyScanLimit)) {
-      try {
-        const answered = await readMedicine(vision, reading);
-        Object.assign(usage, answered.usage);
-        rejected = !answered.isMedicine;
-        if (answered.isMedicine) {
-          const doubt = own?.fields.expiryDate && answered.fields.expiryDate && own.fields.expiryDate !== answered.fields.expiryDate;
-          fields = answered.fields;
-          if (doubt) Object.assign(fields, { needsCheck: true, reasons: [...new Set([...fields.reasons, 'The printed expiry date is hard to read.'])] });
-          sure = Boolean(fields.name) && !fields.needsCheck;
-        }
-      } catch (error) {
-        console.error('Scan failed:', error.message);
-        errors.push(error.message);
-        await User.updateOne({ _id: req.user._id, 'scanUsage.count': { $gt: 0 } }, { $inc: { 'scanUsage.count': -1 } });
-      }
-    } else limited = true;
+    usage.model = vision.settings.model;
+    if (!(await takeScan(req.user, vision.settings.monthlyScanLimit))) {
+      return answer('limit', 'You have used this month\'s photo reads. Type the details below.');
+    }
+    try {
+      const answered = await readMedicine(vision, reading);
+      Object.assign(usage, answered.usage);
+      rejected = !answered.isMedicine;
+      fields = answered.fields;
+      sure = Boolean(fields?.name) && !fields.needsCheck;
+    } catch (error) {
+      console.error('Scan failed:', error.message);
+      errors.push(error.message);
+      await User.updateOne({ _id: req.user._id, 'scanUsage.count': { $gt: 0 } }, { $inc: { 'scanUsage.count': -1 } });
+    }
+  } else {
+    try {
+      const own = await runAgent(reading);
+      if (own.isMedicine || own.fields.expiryDate) ({ fields, sure, nameClear } = own);
+    } catch (error) {
+      console.error('Agent failed:', error.message);
+      errors.push(error.message);
+    }
   }
 
-  const medicine = sure && !rejected ? await autoSave(req.user, fields, saved.map((image) => image._id)) : null;
+  const medicine = sure ? await autoSave(req.user, fields, saved.map((image) => image._id)) : null;
   await Scan.create({ user: req.user._id, ok: Boolean(fields) && !rejected, lowConfidence: fields?.needsCheck ?? false, autoSaved: Boolean(medicine?.created), ...usage, error: errors.join(' | ').slice(0, 300) || undefined });
   if (medicine?.created) {
     return res.status(201).json({ images: [], status: 'saved', message: '', fields: null, medicine: present(medicine.created, todayIn(req.user.timezone)) });
@@ -81,8 +81,7 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
     return answer('ok', `This batch is already on your shelf, with ${medicine.existing.quantity} ${medicine.existing.unit} left. Save it again only if this is new stock.`, fields);
   }
   if (rejected) return answer('not_medicine', 'No medicine was found in this photo. Try again closer to the pack, or type the details below.');
-  if (fields) return answer('ok', fields.name && !own?.nameClear && !sure ? 'Check the medicine name as well. It was not clear which text on the pack is the name.' : '', fields);
-  if (limited) return answer('limit', 'This photo could not be read, and you have used this month\'s extra reads. Type the details below.');
+  if (fields) return answer('ok', fields.name && !nameClear ? 'Check the medicine name as well. It was not clear which text on the pack is the name.' : '', fields);
   if (errors.length) return answer('failed', 'The photo could not be read just now. Try again, or type the details below.');
   return answer('not_medicine', 'No medicine details were found in this photo. Try again closer to the pack, or type the details below.');
 });

@@ -44,6 +44,11 @@ test('API keys are encrypted and never sent back', async () => {
   await call('PUT', '/admin/integrations/gemini', { settings: { ...settings, monthlyScanLimit: 50 } });
   assert.equal((await loadIntegration('gemini')).secret, secret, 'editing settings keeps the key');
   assert.equal((await call('POST', '/admin/integrations/gemini/check')).body.check.ok, true);
+  await call('PUT', '/admin/integrations/gemini', { settings, enabled: false });
+  assert.equal(await loadIntegration('gemini'), null, 'switched off: the key is kept but not used');
+  const listed = await call('GET', '/admin/integrations/gemini/models');
+  assert.deepEqual(listed.body.models.map(({ value }) => value), ['gemini-3.5-flash-lite', 'gemini-9-flash'], 'only models that read photos');
+  assert.equal((await call('GET', '/admin/integrations/brevo/models')).status, 400);
   assert.equal((await call('PUT', '/admin/integrations/gemini', { settings: { ...settings, model: '../x' } })).status, 400);
   assert.equal((await call('PUT', '/admin/integrations/__proto__', { settings })).status, 404);
   assert.ok(!JSON.stringify((await call('GET', '/admin/audit')).body).includes(secret));
