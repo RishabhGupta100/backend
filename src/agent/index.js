@@ -1,33 +1,7 @@
-// MedShelf's rule evaluator. OCR itself now runs in the user's browser (frontend/src/agent),
-// so the server needs zero ONNX runtime or model RAM.
+// MedShelf's rules. The reading itself happens in the user's browser (frontend/src/agent), so the server needs no models.
 import { findName, namesMatch, parsePack } from './parse.js';
 
 export const AGENT = 'medshelf-agent';
-const DATE_AREA = /exp|mf[gd]|manufactur|pkd|use\s*by|batch|b\.?\s*no|\d{1,2}[/.-](?:20)?\d{2}(?!\d)/i;
-
-/** The part of the photo that holds these lines, with some room around it. */
-function around(lines, room) {
-  if (!lines.length) return null;
-  const edge = (side, pick) => pick(...lines.map((line) => line.box[side]));
-  return {
-    left: Math.max(0, edge('left', Math.min) - room), right: Math.min(1, edge('right', Math.max) + room),
-    top: Math.max(0, edge('top', Math.min) - room), bottom: Math.min(1, edge('bottom', Math.max) + room),
-  };
-}
-
-/** Looks at one photo: the whole of it, then closer at the text, then at the dates if those two disagree. */
-async function look(photo, read) {
-  const first = await read(photo, {});
-  const words = first.filter((line) => line.score > 0.7 && line.text.length > 2);
-  if (!words.length) return [first];
-  const looks = [first, await read(photo, { area: around(words, 0.03), enhance: true })];
-  const [a, b] = looks.map((lines) => parsePack([{ photo: 0, lines }]).fields);
-  if (a.expiryDate !== b.expiryDate || a.manufactureDate !== b.manufactureDate) {
-    const area = around(words.filter((line) => DATE_AREA.test(line.text)), 0.05);
-    if (area) looks.push(await read(photo, { area }));
-  }
-  return looks;
-}
 
 /** Evaluates multi-look OCR lines into medicine fields + confidence flags. */
 export function evaluateSeen(seen) {
@@ -47,12 +21,4 @@ export function evaluateSeen(seen) {
     return names.length === 2 && names.every((name) => name?.clear && namesMatch(name.text, fields.name));
   });
   return { ...result, nameClear: nameSure, sure: result.isMedicine && nameSure && !fields.needsCheck };
-}
-
-/** Reads photos of one medicine using the provided reader function (used by unit tests and CLI). */
-export async function runAgent(photos, read) {
-  if (!read) throw new Error('OCR now runs in the browser. Pass a reader function to runAgent().');
-  const seen = [];
-  for (const photo of photos) seen.push(await look(photo, read));
-  return evaluateSeen(seen);
 }

@@ -48,6 +48,20 @@ test('scan, save, use, and keep it private', async () => {
   assert.equal(providers.calls.gemini.length, before);
   assert.equal((await models.Scan.findOne().sort({ _id: -1 })).model, 'medshelf-agent');
 
+  // The browser reads the photo and sends the lines it found.
+  assert.equal((await call('GET', '/scans/reader')).body.onDevice, true);
+  const lines = (expiry) => ['CROZIN 650', 'Tablets', 'MFG 03/2026', expiry].map((text, i) => ({ text, score: 0.98, height: i ? 0.05 : 0.1, turn: 0, y: i * 0.12, x: [0, 1], box: { left: 0, right: 1, top: i * 0.1, bottom: i * 0.1 + 0.1 } }));
+  const fromBrowser = async (...looks) => {
+    const form = await photoForm();
+    form.append('agentLines', JSON.stringify([looks]));
+    return (await call('POST', '/scans', form)).body;
+  };
+  const agreed = await fromBrowser(lines('EXP 08/2028'), lines('EXP 08/2028'));
+  assert.deepEqual([agreed.status, agreed.medicine?.expiryDate], ['saved', '2028-08-31']);
+  const doubtful = await fromBrowser(lines('EXP 08/2028'), lines('EXP 03/2028'));
+  assert.deepEqual([doubtful.status, doubtful.fields.needsCheck], ['ok', true]);
+  assert.equal((await fromBrowser('not lines')).status, 'failed');
+
   const bad = new FormData();
   bad.append('photos', new Blob(['not an image'], { type: 'image/jpeg' }), 'x.jpg');
   assert.equal((await call('POST', '/scans', bad)).status, 400);

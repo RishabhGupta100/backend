@@ -56,14 +56,16 @@ const FORMS = [
 const PHARMA = /\b(?:I\.?P|B\.?P|U\.?S\.?P)\b\.?/;
 const GENERIC = /^\(|contains|compos|each\s|^tablets?\s*of|vitamin\s*b|\btablets?\b.*\bI\.?P|I\.?P\.?\s*\d|\d\s*(?:mg|mcg|ml|iu)\b.*(?:\+|&)|hydroch|hydrob|sodium|\bHCI\b|domperidone|metformin/i;
 const COMPANY_WORDS = /pharma|laborator|limited|\bltd|ltd\b|pvt|healthcare|biotech|\blabs?\b|life\s*science|industries/i;
-const NOT_A_NAME = new RegExp(`${COMPANY_WORDS.source}|manufactur|mfg|mfd|mkt|marketed|\\bby\\b|store|storage|keep|protect|warning|schedule|caution|prescription|dosage|direction|directed|lic\\b|licen|batch|\\blot\\b|b\\.?\\s?n[o0]|exp\\b|exp[.:\\d]|expiry|m\\.?r\\.?p|incl|taxes|not\\s|\\buse\\b|before\\s*use|shake|external|indication|best\\s*before|^rx$|net\\s*(?:wt|weight|qty|quantity|content)|www|\\.com|@|website|email|toll|customer|consumer|address|scan|physician|reach\\s*of|registered|trademark|regd|india$|shutterstock|utt?e\\w?st|dreamstime|istock|alamy|nutri|nutraceutical|excipient|colou?r|excellence|esistan|apsules|citicals|certified|medicines?\\b|supplement|should|swallow|crush|release|^\\W*(?:\\d+\\s*)?(?:tablets?|capsules?|caps?|syrup|drops)\\W*$|eye\\s*drops|eyedrops|temperature|sunlight|moisture`, 'i');
+const NOT_A_NAME = new RegExp(`${COMPANY_WORDS.source}|manufactur|mfg|mfd|mkt|marketed|\\bby\\b|store|storage|keep|protect|warning|schedule|caution|prescription|dosage|direction|directed|lic\\b|licen|batch|\\blot\\b|b\\.?\\s?n[o0]|exp\\b|exp[.:\\d]|expiry|m\\.?r\\.?p|incl|taxes|not\\s|\\buse\\b|before\\s*use|shake|external|indication|best\\s*before|^rx$|net\\s*(?:wt|weight|qty|quantity|content)|www|\\.com|@|website|email|toll|customer|consumer|address|scan|physician|reach\\s*of|registered|trademark|regd|india$|shutterstock|tt?e\\w{0,2}st|^\\W*\\d{6,}\\W*$|dreamstime|istock|alamy|nutri|nutraceutical|excipient|colou?r|excellence|esistan|apsules|citicals|certified|medicines?\\b|supplement|should|swallow|crush|release|^\\W*(?:\\d+\\s*)?(?:tablets?|capsules?|caps?|syrup|drops)\\W*$|eye\\s*drops|eyedrops|temperature|sunlight|moisture`, 'i');
 const MEDICINE_WORDS = /tablet|capsule|syrup|suspension|injection|vaccine|ointment|cream|\bdrops?\b|inhaler|\bvial|ampoule|\bmg\b|\d\s*mg|\bmcg\b|\d\s*ml\b|\bI\.?P\b|\bB\.?P\b|\bU\.?S\.?P\b|\bRx\b|schedule\s*h|ayurvedic|eye\s*drops|prescription|dosage|physician|medical practitioner|pharma/i;
 const COMPANY = /(?:manufactured|mfd|mfg|mkt|mktd|marketed)\.?\s*(?:&\s*marketed\s*)?(?:in\s*india\s*)?by\s*[:.\-]?\s*(.+)/i;
 
 /** Puts back spaces the reader dropped: "PANTODAC40" becomes "PANTODAC 40". */
 const spaced = (text) => text.replace(/([A-Za-z]{3,})(\d)/g, '$1 $2').replace(/(\d)(mg|ml|mcg)\b/gi, '$1 $2').replace(/\s+/g, ' ').trim();
+/** A slash read as 7 or r: "08708/26" is 08/08/26, "03r2026" is 03/2026. */
+const slashes = (text) => text.replace(/(?<!\d)([0-3]\d)7([01]\d\/\d{2})(?!\d)/g, '$1/$2').replace(/(?<!\d)([01]\d)r(20\d{2})(?!\d)/g, '$1/$2');
 /** Puts a gap before a label that was read as part of the text in front of it. */
-const separated = (text) => text.replace(/(?<=[A-Z0-9])(?=(?:MFG|MFD|EXP)[.:\s\d]|EXPIRY)/g, ' ').replace(new RegExp(`(?<=\\d)(?=(?:${MONTHS.join('|')})[A-Z]{0,6}[.\\s'/-]*\\d)`, 'g'), ' ');
+const separated = (text) => slashes(text).replace(/(?<=[A-Z0-9])(?=(?:MFG|MFD|EXP)[.:\s\d]|EXPIRY)/g, ' ').replace(new RegExp(`(?<=\\d)(?=(?:${MONTHS.join('|')})[A-Z]{0,6}[.\\s'/-]*\\d)`, 'g'), ' ');
 
 /** All dates in a text, wherever they are. */
 function datesIn(text) {
@@ -226,7 +228,7 @@ function findBatch(lines) {
     const inline = BATCH.exec(separated(line.text));
     if (inline && !readDate(inline[1])) return inline[1].toUpperCase();
   }
-  const codes = lines.filter((line) => CODE.test(separated(line.text)) && !readDate(line.text) && !/^\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g)?$/i.test(line.text) );
+  const codes = lines.filter((line) => CODE.test(separated(line.text)) && !readDate(separated(line.text)) && !/^\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g)?$/i.test(line.text) );
   const numbers = lines.filter((line) => /^\d{3,12}$/.test(line.text));
   for (const label of lines) {
     if (!BATCH_ALONE.test(label.text)) continue;

@@ -1,8 +1,7 @@
 import './env.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { samples } from './agent-samples.js';
-import { runAgent } from '../src/agent/index.js';
+import { evaluateSeen } from '../src/agent/index.js';
 import { parsePack, readDate } from '../src/agent/parse.js';
 
 const line = (text, height = 0.05, score = 0.98) => ({ text, score, height, turn: 0, y: 0, x: [0, 1], box: { left: 0, right: 1, top: 0, bottom: 0.1 } });
@@ -64,28 +63,12 @@ test('layouts seen on real packs', () => {
   assert.equal(at(['MFG1018EXP1021', 0.2, 0.8, 0.03]).expiryDate, '2021-10');
 });
 
-test('two looks must agree before the agent is sure', async () => {
+test('two looks must agree before the agent is sure', () => {
   const pack = (expiry) => page([line('CROZIN 650', 0.1), 'Tablets', 'MFG 03/2026', expiry]);
-  const looks = (first, second) => async (_, { enhance }) => pack(enhance ? second : first);
-  assert.equal((await runAgent(['x'], looks('EXP 08/2028', 'EXP 08/2028'))).sure, true);
-  const doubt = await runAgent(['x'], looks('EXP 08/2028', 'EXP 03/2028'));
+  const looks = (...dates) => evaluateSeen([dates.map(pack)]);
+  assert.equal(looks('EXP 08/2028', 'EXP 08/2028').sure, true);
+  const doubt = looks('EXP 08/2028', 'EXP 03/2028');
   assert.deepEqual([doubt.sure, doubt.fields.needsCheck, doubt.fields.expiryDate], [false, true, '2028-08']);
-  const once = await runAgent(['x'], looks('', 'EXP 08/2028'));
+  const once = looks('', 'EXP 08/2028');
   assert.deepEqual([once.sure, once.fields.expiryDate], [false, '2028-08']);
-});
-
-test('reads drawn packs with the real model', async () => {
-  for (const { id, photo, want } of samples) {
-    const { sure, fields } = await runAgent([await photo()]);
-    if (want.none) {
-      assert.equal(sure, false, id);
-      continue;
-    }
-    assert.match(fields.name, want.name, id);
-    if (want.expiry) assert.equal(fields.expiryDate, want.expiry, id);
-    assert.equal(fields.manufactureDate, want.made, id);
-    assert.equal(fields.batchNo, want.batch ?? '', id);
-    if (want.mrp) assert.equal(fields.mrp, want.mrp, id);
-    assert.equal(sure, !want.check, id);
-  }
 });

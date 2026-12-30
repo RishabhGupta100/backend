@@ -39,6 +39,9 @@ const ocrLineSchema = z.object({
 });
 const agentLinesSchema = z.array(z.array(z.array(ocrLineSchema).max(300)).max(4)).max(3);
 
+/** Tells the page whether to read photos on the user's device, or leave it to the outside AI service. */
+scanRoutes.get('/reader', async (req, res) => res.json({ onDevice: !(await loadVision()) }));
+
 scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (req, res) => {
   if (!req.files?.length) throw badRequest('Add at least one photo.');
   const vision = await loadVision();

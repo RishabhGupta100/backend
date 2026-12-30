@@ -9,8 +9,6 @@
   "scripts": {
     "setup": "node scripts/setup-env.js",
     "db:local": "node scripts/local-db.js",
-    "agent:try": "node scripts/try-agent.js",
-    "agent:check": "node scripts/check-agent.js",
     "admin:create": "node scripts/create-admin.js",
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
