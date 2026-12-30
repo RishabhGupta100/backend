@@ -1,5 +1,5 @@
-// MedShelf's own reading agent. It runs on this server, needs no API key and sends photos nowhere.
-import { readText } from './reader.js';
+// MedShelf's rule evaluator. OCR itself now runs in the user's browser (frontend/src/agent),
+// so the server needs zero ONNX runtime or model RAM.
 import { findName, namesMatch, parsePack } from './parse.js';
 
 export const AGENT = 'medshelf-agent';
@@ -29,10 +29,8 @@ async function look(photo, read) {
   return looks;
 }
 
-/** Reads photos of one medicine. It is only sure when separate looks give the same expiry date and the same name. */
-export async function runAgent(photos, read = readText) {
-  const seen = [];
-  for (const photo of photos) seen.push(await look(photo, read));
+/** Evaluates multi-look OCR lines into medicine fields + confidence flags. */
+export function evaluateSeen(seen) {
   const pages = seen.flatMap((looks, photo) => looks.map((lines) => ({ photo, lines })));
   const result = parsePack(pages);
   const { fields } = result;
@@ -49,4 +47,12 @@ export async function runAgent(photos, read = readText) {
     return names.length === 2 && names.every((name) => name?.clear && namesMatch(name.text, fields.name));
   });
   return { ...result, nameClear: nameSure, sure: result.isMedicine && nameSure && !fields.needsCheck };
+}
+
+/** Reads photos of one medicine using the provided reader function (used by unit tests and CLI). */
+export async function runAgent(photos, read) {
+  if (!read) throw new Error('OCR now runs in the browser. Pass a reader function to runAgent().');
+  const seen = [];
+  for (const photo of photos) seen.push(await look(photo, read));
+  return evaluateSeen(seen);
 }

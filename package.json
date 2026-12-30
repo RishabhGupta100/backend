@@ -17,8 +17,6 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@gutenye/ocr-common": "1.4.9",
-    "@gutenye/ocr-models": "1.4.2",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
@@ -29,7 +27,6 @@
     "mongoose": "^9.13.7",
     "multer": "^2.5.0",
     "node-cron": "^4.7.0",
-    "onnxruntime-node": "^1.31.1",
     "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },

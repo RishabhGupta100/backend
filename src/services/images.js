@@ -2,12 +2,15 @@ import sharp from 'sharp';
 import { Image } from '../models/index.js';
 import { badRequest } from '../lib/errors.js';
 
-/** Checks the upload really is an image, then makes a sharp copy for the AI and a small one to keep. */
-export async function preparePhoto(buffer) {
+sharp.concurrency(1);
+sharp.cache(false);
+
+/** Checks the upload really is an image, then makes a small copy to keep and, when Gemini will read it, a sharp one. */
+export async function preparePhoto(buffer, { forReading: wanted = true } = {}) {
   try {
     const upright = sharp(buffer, { limitInputPixels: 50_000_000 }).rotate();
     const [forReading, forStorage] = await Promise.all([
-      upright.clone().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer(),
+      wanted ? upright.clone().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer() : null,
       upright.clone().resize(1000, 1000, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 72 }).toBuffer(),
     ]);
     return { forReading, forStorage };

@@ -5,7 +5,7 @@ import { addDays, daysBetween, resolvePrintedDate, todayIn } from '../lib/dates.
 import { badRequest, notFound } from '../lib/errors.js';
 import { limit, objectId, parse } from '../middleware/index.js';
 import { Image, Medicine, Notification, Scan, User } from '../models/index.js';
-import { AGENT, runAgent } from '../agent/index.js';
+import { AGENT, evaluateSeen } from '../agent/index.js';
 import { attachImages, preparePhoto } from '../services/images.js';
 import { createDueNotifications } from '../services/reminders.js';
 import { FORMS, loadVision, readMedicine } from '../services/vision.js';
@@ -28,20 +28,30 @@ async function takeScan(user, monthlyLimit) {
   return taken.modifiedCount === 1;
 }
 
+const ocrLineSchema = z.object({
+  text: z.string().max(400),
+  score: z.number().min(0).max(1),
+  turn: z.number().refine((v) => [0, 90, 180, 270].includes(v)),
+  height: z.number().min(0).max(10),
+  x: z.tuple([z.number(), z.number()]),
+  y: z.number(),
+  box: z.object({ left: z.number(), right: z.number(), top: z.number(), bottom: z.number() }),
+});
+const agentLinesSchema = z.array(z.array(z.array(ocrLineSchema).max(300)).max(4)).max(3);
+
 scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (req, res) => {
   if (!req.files?.length) throw badRequest('Add at least one photo.');
-  const photos = await Promise.all(req.files.map((file) => preparePhoto(file.buffer)));
+  const vision = await loadVision();
+  const photos = await Promise.all(req.files.map((file) => preparePhoto(file.buffer, { forReading: Boolean(vision) })));
   const saved = await Image.insertMany(photos.map((photo) => ({ user: req.user._id, data: photo.forStorage })));
   // The photos are kept whatever happens next, so the user can always fill the form in by hand.
   const answer = (status, message = '', fields = null) => res.json({ images: saved.map((image) => image._id), status, message, fields });
 
-  const reading = photos.map((photo) => photo.forReading);
   const usage = { model: AGENT };
   const errors = [];
 
   // The switch in Admin > Integrations decides who reads: Gemini when it is on, MedShelf's own agent when it is off.
-  // Neither stands in for the other, so a server too small for the agent can run on Gemini alone.
-  const vision = await loadVision();
+  // The agent runs in the user's browser and sends the text lines it found. The rules are applied here.
   let fields = null;
   let sure = false;
   let nameClear = true;
@@ -52,7 +62,7 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
       return answer('limit', 'You have used this month\'s photo reads. Type the details below.');
     }
     try {
-      const answered = await readMedicine(vision, reading);
+      const answered = await readMedicine(vision, photos.map((photo) => photo.forReading));
       Object.assign(usage, answered.usage);
       rejected = !answered.isMedicine;
       fields = answered.fields;
@@ -62,14 +72,18 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
       errors.push(error.message);
       await User.updateOne({ _id: req.user._id, 'scanUsage.count': { $gt: 0 } }, { $inc: { 'scanUsage.count': -1 } });
     }
-  } else {
+  } else if (typeof req.body?.agentLines === 'string' && req.body.agentLines.trim()) {
     try {
-      const own = await runAgent(reading);
+      const parsed = agentLinesSchema.safeParse(JSON.parse(req.body.agentLines));
+      if (!parsed.success) throw new Error('Invalid agent lines payload.');
+      const own = evaluateSeen(parsed.data);
       if (own.isMedicine || own.fields.expiryDate) ({ fields, sure, nameClear } = own);
     } catch (error) {
-      console.error('Agent failed:', error.message);
+      console.error('Agent evaluation failed:', error.message);
       errors.push(error.message);
     }
+  } else if (typeof req.body?.agentError === 'string' && req.body.agentError.trim()) {
+    errors.push(req.body.agentError.slice(0, 200));
   }
 
   const medicine = sure ? await autoSave(req.user, fields, saved.map((image) => image._id)) : null;
