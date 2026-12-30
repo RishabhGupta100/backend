@@ -8,6 +8,7 @@ import { handleErrors, limit, requireUser, sameOrigin } from './middleware/index
 import { accountRoutes } from './routes/account.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
+import { profileRoutes } from './routes/profile.js';
 import { imageRoutes, medicineRoutes, notificationRoutes, scanRoutes } from './routes/medicines.js';
 import { loadVision } from './services/vision.js';
 
@@ -28,6 +29,7 @@ app.get('/api/health', (req, res) => res.json({ ok: true }));
 app.get('/api/reader', async (req, res) => res.json({ onDevice: !(await loadVision()) }));
 app.use('/api/auth', authRoutes);
 app.use('/api/account', requireUser, accountRoutes);
+app.use('/api/profile', requireUser, profileRoutes);
 app.use('/api/scans', requireUser, scanRoutes);
 app.use('/api/images', requireUser, imageRoutes);
 app.use('/api/medicines', requireUser, medicineRoutes);

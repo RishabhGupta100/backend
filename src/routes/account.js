@@ -24,7 +24,7 @@ const profile = z
       daysBefore: z
         .array(z.number().int().min(1).max(365))
         .min(1, 'Keep at least one reminder.')
-        .max(6, 'Choose up to 6 reminders.')
+        .max(3, 'Choose up to 3 reminders.')
         .transform((days) => [...new Set(days)].sort((a, b) => b - a)),
       email: z.boolean(),
     }),
