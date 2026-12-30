@@ -110,6 +110,8 @@ test('reminders: 7 day default, one email per run, no repeats', async () => {
 
   await saveIntegration('brevo', { enabled: true, secret: 'brevo-secret-1234', settings: { senderEmail: 'hi@example.com', senderName: 'MedShelf' } });
   const mail = providers.calls.brevo;
+  mail.length = 0;
+  await models.User.updateOne({ email: 'r@example.com' }, { emailVerified: false });
   await runReminders();
   assert.equal(mail.length, 0, 'unconfirmed addresses get no reminders');
 
@@ -138,14 +140,28 @@ test('reminders: 7 day default, one email per run, no repeats', async () => {
 test('email codes and password reset', async () => {
   const mail = providers.calls.brevo;
   mail.length = 0;
-  const { call } = await site.signUp('c@example.com');
-  const code = () => mail.at(-1).subject.slice(0, 6);
-  assert.equal((await call('POST', '/auth/verify', { code: code() })).body.user.emailVerified, true);
+  const call = site.client();
+  const reg = await call('POST', '/auth/register', { name: 'Asha', email: 'c@example.com', password: 'correct-horse', timezone: 'Asia/Kolkata' });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.body.requiresVerification, true);
+  assert.equal((await call('GET', '/auth/me')).status, 401, 'unverified user has no session yet');
 
+  const blockedLogin = await call('POST', '/auth/login', { email: 'c@example.com', password: 'correct-horse' });
+  assert.equal(blockedLogin.status, 403);
+  assert.equal(blockedLogin.body.code, 'unverified');
+  assert.equal((await call('POST', '/auth/resend-otp', { email: 'c@example.com' })).status, 429, 'resend cooldown enforced');
+
+  const code = () => mail.at(-1).subject.slice(0, 6);
+  const verified = await call('POST', '/auth/verify-otp', { email: 'c@example.com', code: code() });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.user.emailVerified, true);
+  assert.equal((await call('GET', '/auth/me')).status, 200, 'verified user is signed in immediately without admin approval');
+
+  const sentBeforeReset = mail.length;
   const anyone = site.client();
   assert.equal((await anyone('POST', '/auth/forgot', { email: 'nobody@example.com' })).status, 200);
   await anyone('POST', '/auth/forgot', { email: 'c@example.com' });
-  while (mail.length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+  while (mail.length < sentBeforeReset + 1) await new Promise((resolve) => setTimeout(resolve, 20));
   const wrong = code() === '000000' ? '000001' : '000000';
   const reset = (value) => anyone('POST', '/auth/reset', { email: 'c@example.com', code: value, password: 'new-password-1' });
   assert.equal((await reset(wrong)).status, 400);
@@ -159,10 +175,12 @@ test('email codes and password reset', async () => {
   assert.equal((await anyone('GET', '/auth/me')).status, 401);
 });
 
-test('a code stops working after five wrong tries', async () => {
-  const { call } = await site.signUp('g@example.com');
+test('a code stops working and locks after five wrong tries', async () => {
+  const call = site.client();
+  await call('POST', '/auth/register', { name: 'Gita', email: 'g@example.com', password: 'correct-horse', timezone: 'Asia/Kolkata' });
   const code = providers.calls.brevo.at(-1).subject.slice(0, 6);
   const wrong = code === '111111' ? '222222' : '111111';
-  for (let i = 0; i < 5; i += 1) await call('POST', '/auth/verify', { code: wrong });
-  assert.equal((await call('POST', '/auth/verify', { code })).status, 400);
+  for (let i = 0; i < 4; i += 1) assert.equal((await call('POST', '/auth/verify-otp', { email: 'g@example.com', code: wrong })).status, 400);
+  assert.equal((await call('POST', '/auth/verify-otp', { email: 'g@example.com', code: wrong })).status, 429);
+  assert.equal((await call('POST', '/auth/verify-otp', { email: 'g@example.com', code })).status, 429);
 });

@@ -55,6 +55,7 @@ export const PROVIDERS = {
     fields: [
       { key: 'senderEmail', label: 'Sender email', type: 'email', default: '', help: 'Must be a verified sender in Brevo.' },
       { key: 'senderName', label: 'Sender name', default: 'MedShelf' },
+      { key: 'replyTo', label: 'Reply-to email', type: 'email', default: '', optional: true, help: 'Where replies from users should go.' },
     ],
     async check(secret) {
       const res = await fetch('https://api.brevo.com/v3/account', {
@@ -161,6 +162,11 @@ export async function saveIntegration(id, { settings = {}, secret, enabled }) {
     throw badRequest(`${provider.secretLabel} is required.`);
   }
   await Integration.findOneAndUpdate({ provider: id }, { $set: update }, { upsert: true, setDefaultsOnInsert: true });
+}
+
+export async function removeIntegration(id) {
+  getProvider(id);
+  await Integration.deleteOne({ provider: id });
 }
 
 export async function checkIntegration(id) {

@@ -70,7 +70,9 @@ export const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'That link is not va
 
 export function handleErrors(error, req, res, next) {
   if (res.headersSent) return next(error);
-  if (error instanceof ApiError) return res.status(error.status).json({ error: error.message, code: error.code, field: error.field });
+  if (error instanceof ApiError) {
+    return res.status(error.status).json({ ...(error.extra ?? {}), error: error.message, code: error.code, field: error.field });
+  }
   if (error.name === 'MulterError') {
     const message = error.code === 'LIMIT_FILE_SIZE' ? 'Each photo must be under 10 MB.' : 'You can add up to 3 photos.';
     return res.status(400).json({ error: message });

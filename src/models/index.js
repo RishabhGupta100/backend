@@ -17,7 +17,7 @@ const userSchema = new Schema(
     tokenVersion: { type: Number, default: 0 },
     status: { type: String, enum: ['active', 'suspended'], default: 'active' },
     emailVerified: { type: Boolean, default: false },
-    code: { type: { purpose: String, hash: String, expiresAt: Date, attempts: Number, sentAt: Date }, select: false, _id: false },
+    code: { type: { purpose: String, hash: String, expiresAt: Date, attempts: Number, sentAt: Date, lockedUntil: Date }, select: false, _id: false },
     timezone: { type: String, default: DEFAULT_TIMEZONE },
     reminders: {
       daysBefore: { type: [Number], default: [7] },
@@ -112,7 +112,7 @@ const adminSchema = new Schema(
   {
     name: { type: String, required: true },
     email: { type: String, required: true, unique: true },
-    role: { type: String, enum: Object.keys(ROLES), required: true },
+    role: { type: String, enum: Object.keys(ROLES), default: 'admin', required: true },
     status: { type: String, enum: ['active', 'suspended'], default: 'active' },
     passwordHash: { type: String, required: true, select: false },
     mustChangePassword: { type: Boolean, default: false },

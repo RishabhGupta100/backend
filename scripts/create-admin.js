@@ -1,12 +1,15 @@
-// Creates the first super admin:  npm run admin:create -- you@example.com "Your Name"
+// Creates the first admin:  npm run admin:create -- you@example.com "Your Name"
 // Asks for a password. ADMIN_PASSWORD can supply it when there is no terminal to type in.
+import dns from 'node:dns';
 import { createInterface } from 'node:readline/promises';
 import mongoose from 'mongoose';
 import { config } from '../src/config.js';
 import { Admin } from '../src/models/index.js';
 import { hashPassword } from '../src/lib/auth.js';
 
-const [email, name = 'Owner'] = process.argv.slice(2);
+if (config.mongoUri.startsWith('mongodb+srv://')) dns.setServers(['8.8.8.8', '1.1.1.1']);
+
+const [email, name = 'Admin'] = process.argv.slice(2);
 if (!email?.includes('@')) {
   console.error('Usage: npm run admin:create -- you@example.com "Your Name"');
   process.exit(1);
@@ -28,7 +31,7 @@ if (await Admin.exists({ email: normalized })) {
   console.error('An admin with that email already exists.');
   process.exitCode = 1;
 } else {
-  await Admin.create({ email: normalized, name, role: 'super_admin', passwordHash: await hashPassword(password) });
-  console.log(`Super admin ${normalized} created. Sign in at ${config.clientUrl}/admin`);
+  await Admin.create({ email: normalized, name, role: 'admin', passwordHash: await hashPassword(password) });
+  console.log(`Admin ${normalized} created. Sign in at ${config.clientUrl}/admin`);
 }
 await mongoose.disconnect();

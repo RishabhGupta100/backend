@@ -1,51 +1,158 @@
+import dns from 'node:dns/promises';
 import { config } from '../config.js';
 import { loadIntegration } from './integrations.js';
+
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+const BREVO_ACCOUNT_URL = 'https://api.brevo.com/v3/account';
+
+const BLOCKED_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'mailinator.com',
+  'guerrillamail.com',
+  'sharklasers.com',
+  'throwawaymail.com',
+  'yopmail.com',
+  'trashmail.com',
+]);
 
 const escape = (value) =>
   String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
-const layout = (title, body) => `<!doctype html><html><body style="margin:0;background:#f3f5f4;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#15211f">
-<div style="max-width:560px;margin:0 auto;padding:32px 20px">
-<p style="margin:0 0 20px;font-weight:700;font-size:17px;color:#0e4f55">MedShelf</p>
-<div style="background:#fff;border:1px solid #dde3e1;border-radius:12px;padding:28px">
-<h1 style="margin:0 0 12px;font-size:21px;line-height:1.3">${escape(title)}</h1>${body}</div>
-<p style="margin:20px 0 0;font-size:13px;color:#5c6b68">Change when you get reminders in <a style="color:#0e4f55" href="${config.clientUrl}/app/settings">Settings</a>.</p>
+const layout = (title, body) => `<!doctype html><html><body style="margin:0;background:#f6fbf9;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#11221c">
+<div style="max-width:520px;margin:0 auto;padding:28px 16px">
+<div style="background:#fff;border:1px solid #d8eae3;border-radius:16px;overflow:hidden">
+<div style="background:#047857;padding:22px 24px;border-bottom:4px solid #065f46;text-align:center">
+<p style="margin:0;font-weight:800;font-size:20px;letter-spacing:0.3px;color:#fff">MedShelf</p>
+<p style="margin:4px 0 0;font-size:13px;color:#d1fae5;font-weight:600">${escape(title)}</p>
+</div>
+<div style="padding:26px 24px">${body}</div>
+<div style="background:#f6fbf9;border-top:1px solid #d8eae3;padding:14px 20px;text-align:center;font-size:13px;color:#4b635b">
+Change when you get reminders in <a style="color:#047857;font-weight:600;text-decoration:none" href="${config.clientUrl}/app/settings">Settings</a>.
+</div>
+</div>
 </div></body></html>`;
 
-export const emailIsReady = async () => Boolean(await loadIntegration('brevo'));
+/** Reads Brevo credentials strictly from MongoDB (encrypted via Admin > Integrations — never .env). */
+export const getBrevoConfig = () => loadIntegration('brevo');
+
+export const emailIsReady = async () => Boolean(await getBrevoConfig());
+
+/** Checks email syntax, blocks disposable domains, and verifies domain DNS MX/A records (skipped in tests). */
+export async function isValidEmailAddress(rawEmail) {
+  if (!rawEmail || typeof rawEmail !== 'string') return false;
+  const normalized = rawEmail.trim().toLowerCase();
+  if (!/^[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(normalized)) return false;
+  if (config.isTest) return true;
+  const domain = normalized.split('@')[1];
+  if (!domain || BLOCKED_DOMAINS.has(domain) || domain.endsWith('.invalid')) return false;
+  try {
+    const mx = await dns.resolveMx(domain);
+    if (Array.isArray(mx) && mx.length > 0) return true;
+  } catch {
+    // Fall back to A/AAAA record check.
+  }
+  try {
+    const addresses = await dns.resolve(domain);
+    return Array.isArray(addresses) && addresses.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function testEmailConnection() {
+  const brevo = await getBrevoConfig();
+  if (!brevo) return { ok: false, provider: 'none', message: 'Brevo email service is not configured.' };
+  try {
+    const res = await fetch(BREVO_ACCOUNT_URL, {
+      headers: { 'api-key': brevo.secret, accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { ok: false, provider: 'brevo-api', message: data.message || `Brevo returned status ${res.status}.` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      provider: 'brevo-api',
+      source: 'admin',
+      senderEmail: brevo.settings.senderEmail,
+      senderName: brevo.settings.senderName,
+      accountEmail: data.email || null,
+    };
+  } catch (error) {
+    return { ok: false, provider: 'brevo-api', message: error.message };
+  }
+}
 
 /** Returns false when email has not been set up, and throws when Brevo refuses the message. */
 export async function sendEmail({ to, subject, title, html, text }) {
-  const brevo = await loadIntegration('brevo');
+  const brevo = await getBrevoConfig();
   if (!brevo) return false;
-  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+  const payload = {
+    sender: { email: brevo.settings.senderEmail, name: brevo.settings.senderName },
+    to: [{ email: to.email, name: to.name }],
+    subject,
+    htmlContent: layout(title, html),
+    textContent: text,
+  };
+  if (brevo.settings.replyTo) {
+    payload.replyTo = { email: brevo.settings.replyTo, name: brevo.settings.senderName };
+  }
+  const res = await fetch(BREVO_API_URL, {
     method: 'POST',
     headers: { 'api-key': brevo.secret, 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({
-      sender: { email: brevo.settings.senderEmail, name: brevo.settings.senderName },
-      to: [{ email: to.email, name: to.name }],
-      subject,
-      htmlContent: layout(title, html),
-      textContent: text,
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new Error(`Brevo returned status ${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(`Brevo returned status ${res.status}${errBody.message ? `: ${errBody.message}` : ''}`);
+  }
+  return true;
+}
+
+export async function sendTestEmail(toEmail, toName = 'Admin') {
+  const sent = await sendEmail({
+    to: { email: toEmail, name: toName },
+    subject: 'MedShelf test email',
+    title: 'Email is working',
+    html: `<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${escape(toName)}</strong>,</p>
+<p style="margin:0;font-size:14px;line-height:1.6;color:#4b635b">Your Brevo email configuration saved in <strong>Admin &gt; Integrations</strong> is working properly. You can ignore this email.</p>`,
+    text: 'Your Brevo email configuration saved in Admin > Integrations is working properly. You can ignore this email.',
+  });
+  if (!sent) throw new Error('Brevo is not configured or is turned off.');
   return true;
 }
 
 export function sendCode(user, code, purpose) {
   const reset = purpose === 'reset';
-  const title = reset ? 'Reset your password' : 'Confirm your email';
-  const why = reset ? 'Enter this code to choose a new password.' : 'Enter this code so we can send you expiry reminders.';
+  const title = reset ? 'Password Reset Verification' : 'Email Verification OTP';
+  const subject = reset ? `${code} is your MedShelf password reset code` : `${code} is your MedShelf verification code`;
+  const intro = reset
+    ? 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:'
+    : 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:';
+  const safeName = escape(user.name || 'there');
   return sendEmail({
     to: user,
-    subject: `${code} is your MedShelf code`,
+    subject,
     title,
-    html: `<p style="margin:0 0 16px;line-height:1.5">${why} It works for 15 minutes.</p>
-<p style="margin:0 0 16px;font-size:30px;font-weight:700;letter-spacing:6px">${code}</p>
-<p style="margin:0;color:#5c6b68;font-size:14px">If you did not ask for this, you can ignore this email.</p>`,
-    text: `${why} Code: ${code}. It works for 15 minutes.`,
+    html: `<p style="margin:0 0 10px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${safeName}</strong>,</p>
+<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#4b635b">${intro}</p>
+<div style="background:#e6f6f0;border:1.5px solid #6ee7b7;border-radius:12px;padding:18px 12px;text-align:center;margin:0 0 20px">
+<div style="font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#047857;margin-bottom:6px">One-Time Password</div>
+<div style="font-size:30px;font-weight:800;letter-spacing:7px;color:#065f46;font-family:'Courier New',Courier,monospace;padding-left:7px">${escape(code)}</div>
+</div>
+<div style="background:#f6fbf9;border-left:4px solid #047857;border-radius:0 8px 8px 0;padding:10px 12px;font-size:13px;line-height:1.5;color:#4b635b;margin:0 0 14px">
+This code expires in <strong style="color:#065f46">10 minutes</strong>. Never share this code with anyone.
+</div>
+<p style="margin:0;color:#4b635b;font-size:13px">If you did not request this, you can safely ignore this email.</p>`,
+    text: `Hello ${user.name || 'there'},\n\n${intro}\n\nCode: ${code}\n\nThis code is valid for 10 minutes. Never share this code with anyone.`,
   });
 }
 
@@ -67,10 +174,10 @@ export function sendDigest(user, items) {
     : `${count(expired)} expired`;
   const rows = items
     .map(
-      (item) => `<tr><td style="padding:12px 0;border-top:1px solid #e6ebe9"><strong>${escape(item.name)}</strong><br>
-<span style="color:#5c6b68;font-size:14px">${escape([item.batchNo && `Batch ${item.batchNo}`, `${item.quantity} ${item.unit}`, item.location].filter(Boolean).join(' · '))}</span></td>
-<td style="padding:12px 0 12px 12px;border-top:1px solid #e6ebe9;text-align:right;white-space:nowrap">${formatDate(item.expiryDate)}<br>
-<span style="color:${item.daysLeft < 0 ? '#b3312a' : '#5c6b68'};font-size:14px">${daysLeftText(item.daysLeft)}</span></td></tr>`,
+      (item) => `<tr><td style="padding:12px 0;border-top:1px solid #d8eae3"><strong>${escape(item.name)}</strong><br>
+<span style="color:#4b635b;font-size:14px">${escape([item.batchNo && `Batch ${item.batchNo}`, `${item.quantity} ${item.unit}`, item.location].filter(Boolean).join(' · '))}</span></td>
+<td style="padding:12px 0 12px 12px;border-top:1px solid #d8eae3;text-align:right;white-space:nowrap">${formatDate(item.expiryDate)}<br>
+<span style="color:${item.daysLeft < 0 ? '#c81e3f' : '#4b635b'};font-size:14px">${daysLeftText(item.daysLeft)}</span></td></tr>`,
     )
     .join('');
   return sendEmail({
@@ -78,7 +185,7 @@ export function sendDigest(user, items) {
     subject: title,
     title,
     html: `<table style="width:100%;border-collapse:collapse;margin:8px 0 24px;font-size:15px;line-height:1.5">${rows}</table>
-<a href="${config.clientUrl}/app" style="display:inline-block;background:#0e4f55;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Open my shelf</a>`,
+<a href="${config.clientUrl}/app" style="display:inline-block;background:#047857;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Open my shelf</a>`,
     text: items.map((item) => `${item.name}: ${formatDate(item.expiryDate)} (${daysLeftText(item.daysLeft)})`).join('\n'),
   });
 }

@@ -4,9 +4,10 @@ import { checkPassword, endSession, hashPassword, startSession } from '../lib/au
 import { createCode, hashCode, sameHash } from '../lib/crypto.js';
 import { DEFAULT_TIMEZONE, isTimezone } from '../lib/dates.js';
 import { ApiError, badRequest } from '../lib/errors.js';
-import { limit, parse, requireUser } from '../middleware/index.js';
-import { User } from '../models/index.js';
-import { sendCode } from '../services/email.js';
+import { audit, limit, parse, requireUser } from '../middleware/index.js';
+import { Admin, User } from '../models/index.js';
+import { ROLES } from '../lib/roles.js';
+import { isValidEmailAddress, sendCode } from '../services/email.js';
 
 export const email = z.string().trim().toLowerCase().max(200).pipe(z.email('Enter a valid email address.'));
 export const newPassword = z.string().min(8, 'Use at least 8 characters.').max(72, 'Use 72 characters or fewer.');
@@ -24,26 +25,83 @@ export const publicUser = (user) => ({
   reminders: user.reminders,
 });
 
-const CODE_LIFETIME = 15 * 60_000;
+const publicAdmin = (admin) => ({
+  id: admin._id,
+  name: admin.name,
+  email: admin.email,
+  role: admin.role,
+  roleLabel: ROLES[admin.role].label,
+  status: admin.status,
+  permissions: ROLES[admin.role].permissions,
+  mustChangePassword: admin.mustChangePassword,
+  lastLoginAt: admin.lastLoginAt,
+});
 
-/** Saves a new code and emails it. Returns false when email is not set up. */
+const CODE_LIFETIME_MS = 10 * 60_000;
+const RESEND_COOLDOWN_MS = 45_000;
+const MAX_ATTEMPTS = 5;
+const LOCK_DURATION_MS = 15 * 60_000;
+
+function cooldownSecondsLeft(user, purpose) {
+  if (user?.code?.purpose !== purpose || !user.code.sentAt) return 0;
+  const elapsed = Date.now() - new Date(user.code.sentAt).getTime();
+  return elapsed >= 0 && elapsed < RESEND_COOLDOWN_MS ? Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000) : 0;
+}
+
+function assertNotLocked(user) {
+  const lockedUntil = user?.code?.lockedUntil ? new Date(user.code.lockedUntil) : null;
+  if (lockedUntil && lockedUntil > new Date()) {
+    const mins = Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 60_000));
+    throw new ApiError(429, `Too many wrong attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`, 'otp_locked');
+  }
+}
+
+/** Saves a new 6-digit OTP and sends it via Brevo. Returns false when email is not set up. */
 async function issueCode(user, purpose) {
   const value = createCode();
-  user.code = { purpose, hash: hashCode(value, user._id), expiresAt: new Date(Date.now() + CODE_LIFETIME), attempts: 0, sentAt: new Date() };
+  user.code = {
+    purpose,
+    hash: hashCode(value, user._id),
+    expiresAt: new Date(Date.now() + CODE_LIFETIME_MS),
+    attempts: 0,
+    sentAt: new Date(),
+    lockedUntil: null,
+  };
   await user.save();
   return sendCode(user, value, purpose);
 }
 
-/** Counts the attempt before comparing, so parallel guesses cannot get past the limit. */
+/** Counts attempts atomically before comparing, and locks for 15 minutes after 5 wrong guesses. */
 async function redeemCode(userId, purpose, value) {
+  if (!userId) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
+  const existing = await User.findById(userId).select('+code');
+  if (!existing) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
+  assertNotLocked(existing);
+
   const user = await User.findOneAndUpdate(
-    { _id: userId, 'code.purpose': purpose, 'code.expiresAt': { $gt: new Date() }, 'code.attempts': { $lt: 5 } },
+    {
+      _id: userId,
+      'code.purpose': purpose,
+      'code.expiresAt': { $gt: new Date() },
+      'code.attempts': { $lt: MAX_ATTEMPTS },
+    },
     { $inc: { 'code.attempts': 1 } },
     { returnDocument: 'after' },
   ).select('+code');
-  if (!user || !sameHash(user.code.hash, hashCode(value, user._id))) {
-    throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
+
+  if (!user) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
+
+  if (!sameHash(user.code.hash, hashCode(value, user._id))) {
+    const remaining = MAX_ATTEMPTS - user.code.attempts;
+    if (remaining <= 0) {
+      user.code.lockedUntil = new Date(Date.now() + LOCK_DURATION_MS);
+      await user.save();
+      throw new ApiError(429, 'Too many wrong attempts. Try again in 15 minutes.', 'otp_locked');
+    }
+    await user.save();
+    throw badRequest(`Wrong code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`, 'bad_code');
   }
+
   user.code = undefined;
   return user;
 }
@@ -62,27 +120,103 @@ authRoutes.post('/register', strict, async (req, res) => {
     }),
     req.body,
   );
+  if (!(await isValidEmailAddress(body.email))) {
+    const err = badRequest('Enter a valid, real email address.', 'invalid_email');
+    err.field = 'email';
+    throw err;
+  }
+
+  if (await Admin.exists({ email: body.email })) {
+    throw new ApiError(409, 'An account with this email already exists. Sign in instead.', 'email_taken');
+  }
+
   const { password, ...details } = body;
   let user;
   try {
-    user = await User.create({ ...details, passwordHash: await hashPassword(password), lastSeenAt: new Date() });
+    user = await User.create({
+      ...details,
+      passwordHash: await hashPassword(password),
+      emailVerified: false,
+      lastSeenAt: new Date(),
+    });
   } catch (error) {
     if (error.code === 11000) throw new ApiError(409, 'An account with this email already exists. Sign in instead.', 'email_taken');
     throw error;
   }
-  // A failed email must not block sign-up. The code can be requested again from the app.
-  await issueCode(user, 'verify').catch((error) => console.error('Verification email failed:', error.message));
-  startSession(res, 'user', user);
-  res.status(201).json({ user: publicUser(user) });
+
+  // Send OTP via Brevo; roll back creation if Brevo refuses the email (DCRUST pattern).
+  let sent;
+  try {
+    sent = await issueCode(user, 'verify');
+  } catch (error) {
+    console.error('Verification email failed:', error.message);
+    await User.deleteOne({ _id: user._id });
+    throw new ApiError(502, 'Could not send verification email right now. Please try again.', 'email_failed');
+  }
+
+  // No admin approval required: as soon as the user enters the OTP, they are signed in immediately.
+  if (!sent) {
+    throw new ApiError(503, 'Email verification service is not configured yet.', 'email_off');
+  }
+
+  res.status(201).json({
+    requiresVerification: true,
+    email: user.email,
+    retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000),
+    message: 'Account created. Enter the 6-digit code sent to your email.',
+  });
 });
 
 authRoutes.post('/login', strict, async (req, res) => {
   const body = parse(z.object({ email, password: z.string().min(1, 'Enter your password.').max(200) }), req.body);
-  const user = await User.findOne({ email: body.email }).select('+passwordHash');
+  const [admin, user] = await Promise.all([
+    Admin.findOne({ email: body.email }).select('+passwordHash'),
+    User.findOne({ email: body.email }).select('+passwordHash +code'),
+  ]);
+
+  // Unified login: if this matches an admin account, start an admin session and send them to /admin.
+  if (admin && (await checkPassword(body.password, admin.passwordHash))) {
+    if (admin.status !== 'active') {
+      await audit(req, 'Failed sign-in', body.email);
+      throw new ApiError(403, 'This account is suspended. Contact support.', 'suspended');
+    }
+    admin.lastLoginAt = new Date();
+    await admin.save();
+    req.admin = admin;
+    await audit(req, 'Signed in');
+    startSession(res, 'admin', admin);
+    return res.json({ role: 'admin', admin: publicAdmin(admin), redirectTo: '/admin' });
+  }
+
   if (!(await checkPassword(body.password, user?.passwordHash))) throw new ApiError(401, 'Email or password is incorrect.', 'bad_login');
   if (user.status !== 'active') throw new ApiError(403, 'This account is suspended. Contact support.', 'suspended');
+
+  // Password is valid, now require email OTP verification before creating a session (no admin approval needed).
+  if (!user.emailVerified) {
+    assertNotLocked(user);
+    const wait = cooldownSecondsLeft(user, 'verify');
+    if (wait === 0) {
+      try {
+        const sent = await issueCode(user, 'verify');
+        if (!sent) throw new ApiError(503, 'Email verification service is not configured yet.', 'email_off');
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        console.error('Login verification email failed:', error.message);
+        throw new ApiError(502, 'Could not send verification email. Please try again.', 'email_failed');
+      }
+    }
+    throw new ApiError(
+      403,
+      wait > 0
+        ? `Please verify your email first. Enter the code sent to your inbox (resend in ${wait}s).`
+        : 'Please verify your email first. A new 6-digit code has been sent to your inbox.',
+      'unverified',
+      { email: user.email, retryAfterSeconds: wait > 0 ? wait : Math.ceil(RESEND_COOLDOWN_MS / 1000) },
+    );
+  }
+
   startSession(res, 'user', user);
-  res.json({ user: publicUser(user) });
+  res.json({ role: 'user', user: publicUser(user), redirectTo: '/app' });
 });
 
 authRoutes.post('/logout', (req, res) => {
@@ -92,11 +226,12 @@ authRoutes.post('/logout', (req, res) => {
 
 authRoutes.get('/me', requireUser, (req, res) => res.json({ user: publicUser(req.user) }));
 
-authRoutes.post('/verify/send', strict, requireUser, async (req, res) => {
-  if (req.user.emailVerified) throw badRequest('Your email is already confirmed.');
-  const user = await User.findById(req.user._id).select('+code');
-  if (user.code?.purpose === 'verify' && Date.now() - user.code.sentAt < 45_000) {
-    throw new ApiError(429, 'A code was just sent. Wait a moment before asking for another.');
+async function handleResend(user) {
+  if (user.emailVerified) throw badRequest('Your email is already confirmed.');
+  assertNotLocked(user);
+  const wait = cooldownSecondsLeft(user, 'verify');
+  if (wait > 0) {
+    throw new ApiError(429, `Please wait ${wait}s before asking for another code.`, 'cooldown', { retryAfterSeconds: wait });
   }
   let sent;
   try {
@@ -105,8 +240,34 @@ authRoutes.post('/verify/send', strict, requireUser, async (req, res) => {
     console.error('Verification email failed:', error.message);
     throw new ApiError(502, 'The email could not be sent. Try again in a few minutes.');
   }
-  if (!sent) throw new ApiError(503, 'Email is not set up on this site yet. Your in-app reminders still work.', 'email_off');
-  res.json({ sent: true });
+  if (!sent) throw new ApiError(503, 'Email is not set up on this site yet.', 'email_off');
+  return { sent: true, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) };
+}
+
+authRoutes.post('/resend-otp', strict, async (req, res) => {
+  const body = parse(z.object({ email }), req.body);
+  const user = await User.findOne({ email: body.email, status: 'active' }).select('+code');
+  if (!user || user.emailVerified) {
+    return res.json({ sent: true, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
+  }
+  res.json(await handleResend(user));
+});
+
+authRoutes.post('/verify/send', strict, requireUser, async (req, res) => {
+  const user = await User.findById(req.user._id).select('+code');
+  res.json(await handleResend(user));
+});
+
+// Public OTP verification after register or unverified login — immediately signs the user in (no admin approval).
+authRoutes.post('/verify-otp', strict, async (req, res) => {
+  const body = parse(z.object({ email, code }), req.body);
+  const found = await User.findOne({ email: body.email, status: 'active' });
+  const user = await redeemCode(found?._id ?? null, 'verify', body.code);
+  user.emailVerified = true;
+  user.lastSeenAt = new Date();
+  await user.save();
+  startSession(res, 'user', user);
+  res.json({ user: publicUser(user), message: 'Email verified successfully.' });
 });
 
 authRoutes.post('/verify', strict, requireUser, async (req, res) => {
@@ -119,11 +280,19 @@ authRoutes.post('/verify', strict, requireUser, async (req, res) => {
 
 authRoutes.post('/forgot', strict, async (req, res) => {
   const body = parse(z.object({ email }), req.body);
+  if (!(await isValidEmailAddress(body.email))) {
+    const err = badRequest('Enter a valid email address.', 'invalid_email');
+    err.field = 'email';
+    throw err;
+  }
   const user = await User.findOne({ email: body.email, status: 'active' }).select('+code');
-  const justSent = user?.code?.purpose === 'reset' && Date.now() - user.code.sentAt < 45_000;
+  const wait = cooldownSecondsLeft(user, 'reset');
+  const locked = user?.code?.lockedUntil && new Date(user.code.lockedUntil) > new Date();
   // Not awaited: neither the answer nor its timing should reveal whether the account exists.
-  if (user && !justSent) issueCode(user, 'reset').catch((error) => console.error('Reset email failed:', error.message));
-  res.json({ sent: true });
+  if (user && wait === 0 && !locked) {
+    issueCode(user, 'reset').catch((error) => console.error('Reset email failed:', error.message));
+  }
+  res.json({ sent: true, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
 });
 
 authRoutes.post('/reset', strict, async (req, res) => {
@@ -133,6 +302,7 @@ authRoutes.post('/reset', strict, async (req, res) => {
   user.passwordHash = await hashPassword(body.password);
   user.tokenVersion += 1;
   user.emailVerified = true;
+  user.lastSeenAt = new Date();
   await user.save();
   startSession(res, 'user', user);
   res.json({ user: publicUser(user) });

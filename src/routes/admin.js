@@ -7,7 +7,8 @@ import { ApiError, badRequest, notFound } from '../lib/errors.js';
 import { ROLES } from '../lib/roles.js';
 import { allow, audit, limit, objectId, parse, requireAdmin } from '../middleware/index.js';
 import { Admin, AuditLog, Medicine, Notification, Scan, User } from '../models/index.js';
-import { checkIntegration, describeIntegrations, getProvider, listModels, saveIntegration } from '../services/integrations.js';
+import { checkIntegration, describeIntegrations, getProvider, listModels, removeIntegration, saveIntegration } from '../services/integrations.js';
+import { sendTestEmail, testEmailConnection } from '../services/email.js';
 import { runReminders } from '../services/reminders.js';
 import { deleteUserData } from '../services/users.js';
 import { email } from './auth.js';
@@ -195,15 +196,50 @@ adminRoutes.delete('/users/:id', allow('users.delete'), async (req, res) => {
 
 adminRoutes.get('/integrations', allow('integrations.read'), async (req, res) => res.json({ integrations: await describeIntegrations() }));
 
+async function confirmAdminPassword(req, password) {
+  if (!password) throw badRequest('Enter your admin password to confirm.');
+  const admin = await Admin.findById(req.admin._id).select('+passwordHash');
+  if (!(await checkPassword(password, admin?.passwordHash))) throw badRequest('Your admin password is incorrect.');
+}
+
 adminRoutes.put('/integrations/:id', allow('integrations.manage'), async (req, res) => {
   const { name } = getProvider(req.params.id);
   const body = parse(
-    z.object({ settings: z.record(z.string(), z.union([z.string(), z.number()])).default({}), secret: z.string().trim().max(1000).optional(), enabled: z.boolean().default(true) }),
+    z.object({
+      settings: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
+      secret: z.string().trim().max(1000).optional(),
+      enabled: z.boolean().default(true),
+      password: z.string().max(200).optional(),
+    }),
     req.body,
   );
-  await saveIntegration(req.params.id, body);
+  // LookBuy pattern: changing or replacing keys requires confirming your admin password.
+  if (body.password !== undefined || body.secret) {
+    await confirmAdminPassword(req, body.password);
+  }
+  await saveIntegration(req.params.id, { settings: body.settings, secret: body.secret, enabled: body.enabled });
   await audit(req, 'Updated integration', name, `${body.secret ? 'Key replaced' : 'Settings only'}, turned ${body.enabled ? 'on' : 'off'}`);
   res.json({ integrations: await describeIntegrations() });
+});
+
+adminRoutes.delete('/integrations/:id', allow('integrations.manage'), async (req, res) => {
+  const { name } = getProvider(req.params.id);
+  const { password } = parse(z.object({ password: z.string().min(1, 'Enter your admin password to confirm.').max(200) }), req.body);
+  await confirmAdminPassword(req, password);
+  await removeIntegration(req.params.id);
+  await audit(req, 'Removed integration key', name);
+  res.json({ integrations: await describeIntegrations() });
+});
+
+adminRoutes.post('/integrations/brevo/test-email', allow('integrations.manage'), limit(10, 5), async (req, res) => {
+  const body = parse(z.object({ email }), req.body);
+  try {
+    await sendTestEmail(body.email, req.admin.name);
+    await audit(req, 'Sent test email', 'Brevo', body.email);
+    res.json({ ok: true, message: `Test email sent to ${body.email}.` });
+  } catch (error) {
+    throw badRequest(error.message);
+  }
 });
 
 adminRoutes.get('/integrations/:id/models', allow('integrations.manage'), async (req, res) => {
@@ -214,6 +250,10 @@ adminRoutes.post('/integrations/:id/check', allow('integrations.manage'), limit(
   res.json({ check: await checkIntegration(req.params.id) });
 });
 
+adminRoutes.get('/email-health', allow('integrations.read'), async (req, res) => {
+  res.json(await testEmailConnection());
+});
+
 adminRoutes.post('/reminders/run', allow('integrations.manage'), limit(5, 5), async (req, res) => {
   const summary = await runReminders();
   await audit(req, 'Ran reminders by hand', '', `${summary.notifications} notifications, ${summary.emails} emails`);
@@ -222,7 +262,7 @@ adminRoutes.post('/reminders/run', allow('integrations.manage'), limit(5, 5), as
 
 // ---- Team --------------------------------------------------------------------------------------
 
-const role = z.enum(Object.keys(ROLES));
+const role = z.enum(Object.keys(ROLES)).default('admin');
 
 adminRoutes.get('/team', allow('team.manage'), async (req, res) => {
   const admins = await Admin.find().sort({ createdAt: 1 }).lean();
@@ -236,26 +276,26 @@ adminRoutes.post('/team', allow('team.manage'), async (req, res) => {
   const body = parse(z.object({ name: z.string().trim().min(1, 'Enter a name.').max(80), email, role }), req.body);
   if (await Admin.exists({ email: body.email })) throw new ApiError(409, 'This person is already on the team.');
   const temporaryPassword = createTemporaryPassword();
-  const admin = await Admin.create({ ...body, mustChangePassword: true, passwordHash: await hashPassword(temporaryPassword) });
-  await audit(req, 'Added team member', admin.email, ROLES[admin.role].label);
+  const admin = await Admin.create({ ...body, role: 'admin', mustChangePassword: true, passwordHash: await hashPassword(temporaryPassword) });
+  await audit(req, 'Added admin', admin.email);
   res.status(201).json({ member: publicAdmin(admin), temporaryPassword });
 });
 
-/** Admins cannot change their own role or access, which also guarantees one super admin always remains. */
+/** Admins cannot change their own access, which also guarantees one admin always remains. */
 const findTeammate = async (req) => {
   const admin = await Admin.findById(parse(objectId, req.params.id));
   if (!admin) throw notFound('Team member');
-  if (admin._id.equals(req.admin._id)) throw badRequest('You cannot change your own role or access.');
+  if (admin._id.equals(req.admin._id)) throw badRequest('You cannot change your own access.');
   return admin;
 };
 
 adminRoutes.patch('/team/:id', allow('team.manage'), async (req, res) => {
-  const body = parse(z.object({ role: role.optional(), status: z.enum(['active', 'suspended']).optional() }), req.body);
+  const body = parse(z.object({ status: z.enum(['active', 'suspended']).optional() }), req.body);
   const admin = await findTeammate(req);
   admin.set(body);
   admin.tokenVersion += 1;
   await admin.save();
-  await audit(req, 'Changed team member', admin.email, `${ROLES[admin.role].label}, ${admin.status}`);
+  await audit(req, 'Changed admin access', admin.email, admin.status);
   res.json({ member: publicAdmin(admin) });
 });
 

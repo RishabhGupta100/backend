@@ -15,11 +15,13 @@ const { app } = await import('../src/app.js');
 export const models = await import('../src/models/index.js');
 export const { hashPassword } = await import('../src/lib/auth.js');
 export const dates = await import('../src/lib/dates.js');
+const { saveIntegration } = await import('../src/services/integrations.js');
 
 export async function start() {
   const db = await MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
   await mongoose.connect(db.getUri('test'));
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
+  await saveIntegration('brevo', { enabled: true, secret: 'test-brevo-key', settings: { senderEmail: 'noreply@example.com', senderName: 'MedShelf' } });
   const server = await new Promise((resolve) => {
     const listening = app.listen(0, () => resolve(listening));
   });
@@ -45,7 +47,9 @@ export async function start() {
   };
   const signUp = async (email) => {
     const call = client();
-    const { body } = await call('POST', '/auth/register', { name: 'Asha', email, password: 'correct-horse', timezone: 'Asia/Kolkata' });
+    await call('POST', '/auth/register', { name: 'Asha', email, password: 'correct-horse', timezone: 'Asia/Kolkata' });
+    const otp = providers.calls.brevo.at(-1).subject.slice(0, 6);
+    const { body } = await call('POST', '/auth/verify-otp', { email, code: otp });
     return { call, user: body.user };
   };
   const signInAdmin = async (role) => {
