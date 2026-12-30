@@ -9,6 +9,7 @@ import { accountRoutes } from './routes/account.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { imageRoutes, medicineRoutes, notificationRoutes, scanRoutes } from './routes/medicines.js';
+import { loadVision } from './services/vision.js';
 
 export const app = express();
 app.set('trust proxy', config.trustProxy);
@@ -23,6 +24,8 @@ app.use('/api', limit(600, 5), (req, res, next) => {
 });
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
+/** Tells the page whether to read photos on the user's device, or leave it to the outside AI service. Asked before sign-in. */
+app.get('/api/reader', async (req, res) => res.json({ onDevice: !(await loadVision()) }));
 app.use('/api/auth', authRoutes);
 app.use('/api/account', requireUser, accountRoutes);
 app.use('/api/scans', requireUser, scanRoutes);
