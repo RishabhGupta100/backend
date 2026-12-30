@@ -32,7 +32,7 @@ const layout = (title, body) => `<!doctype html><html><body style="margin:0;back
 </div>
 <div style="padding:26px 24px">${body}</div>
 <div style="background:#f6fbf9;border-top:1px solid #d8eae3;padding:14px 20px;text-align:center;font-size:13px;color:#4b635b">
-Change when you get reminders in <a style="color:#047857;font-weight:600;text-decoration:none" href="${config.clientUrl}/app/settings">Settings</a>.
+Change when you get reminders in <a style="color:#047857;font-weight:600;text-decoration:none" href="${config.clientUrl}/settings">Settings</a>.
 </div>
 </div>
 </div></body></html>`;
@@ -131,12 +131,34 @@ export async function sendTestEmail(toEmail, toName = 'Admin') {
 }
 
 export function sendCode(user, code, purpose) {
-  const reset = purpose === 'reset';
-  const title = reset ? 'Password Reset Verification' : 'Email Verification OTP';
-  const subject = reset ? `${code} is your MedShelf password reset code` : `${code} is your MedShelf verification code`;
-  const intro = reset
-    ? 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:'
-    : 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:';
+  const isReset = purpose === 'reset';
+  const isDelete = purpose === 'delete';
+  const isChangeEmail = purpose === 'change_email';
+  const title = isDelete
+    ? 'Delete Account Verification'
+    : isChangeEmail
+      ? 'Confirm Your New Email'
+      : isReset
+        ? 'Password Reset Verification'
+        : 'Email Verification OTP';
+  const subject = isDelete
+    ? `${code} is your MedShelf account deletion code`
+    : isChangeEmail
+      ? `${code} is your MedShelf email change code`
+      : isReset
+        ? `${code} is your MedShelf password reset code`
+        : `${code} is your MedShelf verification code`;
+  const intro = isDelete
+    ? 'We received a request to permanently delete your MedShelf account and all saved medicines, photos, and reminders. Enter the one-time code below to confirm:'
+    : isChangeEmail
+      ? 'Enter the one-time code below to verify this new email address and switch your MedShelf account to it:'
+      : isReset
+        ? 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:'
+        : 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:';
+  const accent = isDelete ? '#c81e3f' : '#047857';
+  const accentDeep = isDelete ? '#9f1239' : '#065f46';
+  const accentSoft = isDelete ? '#fdecef' : '#e6f6f0';
+  const accentBorder = isDelete ? '#fda4af' : '#6ee7b7';
   const safeName = escape(user.name || 'there');
   return sendEmail({
     to: user,
@@ -144,12 +166,12 @@ export function sendCode(user, code, purpose) {
     title,
     html: `<p style="margin:0 0 10px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${safeName}</strong>,</p>
 <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#4b635b">${intro}</p>
-<div style="background:#e6f6f0;border:1.5px solid #6ee7b7;border-radius:12px;padding:18px 12px;text-align:center;margin:0 0 20px">
-<div style="font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#047857;margin-bottom:6px">One-Time Password</div>
-<div style="font-size:30px;font-weight:800;letter-spacing:7px;color:#065f46;font-family:'Courier New',Courier,monospace;padding-left:7px">${escape(code)}</div>
+<div style="background:${accentSoft};border:1.5px solid ${accentBorder};border-radius:12px;padding:18px 12px;text-align:center;margin:0 0 20px">
+<div style="font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:${accent};margin-bottom:6px">One-Time Password</div>
+<div style="font-size:30px;font-weight:800;letter-spacing:7px;color:${accentDeep};font-family:'Courier New',Courier,monospace;padding-left:7px">${escape(code)}</div>
 </div>
-<div style="background:#f6fbf9;border-left:4px solid #047857;border-radius:0 8px 8px 0;padding:10px 12px;font-size:13px;line-height:1.5;color:#4b635b;margin:0 0 14px">
-This code expires in <strong style="color:#065f46">10 minutes</strong>. Never share this code with anyone.
+<div style="background:#f6fbf9;border-left:4px solid ${accent};border-radius:0 8px 8px 0;padding:10px 12px;font-size:13px;line-height:1.5;color:#4b635b;margin:0 0 14px">
+This code expires in <strong style="color:${accentDeep}">10 minutes</strong>. Never share this code with anyone.
 </div>
 <p style="margin:0;color:#4b635b;font-size:13px">If you did not request this, you can safely ignore this email.</p>`,
     text: `Hello ${user.name || 'there'},\n\n${intro}\n\nCode: ${code}\n\nThis code is valid for 10 minutes. Never share this code with anyone.`,
@@ -185,7 +207,7 @@ export function sendDigest(user, items) {
     subject: title,
     title,
     html: `<table style="width:100%;border-collapse:collapse;margin:8px 0 24px;font-size:15px;line-height:1.5">${rows}</table>
-<a href="${config.clientUrl}/app" style="display:inline-block;background:#047857;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Open my shelf</a>`,
+<a href="${config.clientUrl}/shelf" style="display:inline-block;background:#047857;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Open my shelf</a>`,
     text: items.map((item) => `${item.name}: ${formatDate(item.expiryDate)} (${daysLeftText(item.daysLeft)})`).join('\n'),
   });
 }

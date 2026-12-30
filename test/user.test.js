@@ -159,9 +159,11 @@ test('email codes and password reset', async () => {
 
   const sentBeforeReset = mail.length;
   const anyone = site.client();
-  assert.equal((await anyone('POST', '/auth/forgot', { email: 'nobody@example.com' })).status, 200);
+  const missing = await anyone('POST', '/auth/forgot', { email: 'nobody@example.com' });
+  assert.equal(missing.status, 404, 'non-existent email rejected without sending email');
+  assert.equal(mail.length, sentBeforeReset, 'no email sent for non-existent address');
   await anyone('POST', '/auth/forgot', { email: 'c@example.com' });
-  while (mail.length < sentBeforeReset + 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(mail.length, sentBeforeReset + 1);
   const wrong = code() === '000000' ? '000001' : '000000';
   const reset = (value) => anyone('POST', '/auth/reset', { email: 'c@example.com', code: value, password: 'new-password-1' });
   assert.equal((await reset(wrong)).status, 400);
@@ -170,8 +172,14 @@ test('email codes and password reset', async () => {
   assert.equal((await call('GET', '/auth/me')).status, 401, 'other devices are signed out');
 
   await anyone('POST', '/medicines', medicine());
-  assert.equal((await anyone('POST', '/account/delete', { password: 'wrong' })).status, 400);
-  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1' })).status, 204);
+  assert.equal((await anyone('POST', '/account/delete/send-otp', { password: 'wrong' })).status, 400);
+  const delOtpSent = await anyone('POST', '/account/delete/send-otp', { password: 'new-password-1' });
+  assert.equal(delOtpSent.status, 200);
+  const delCode = mail.at(-1).subject.slice(0, 6);
+  const delWrong = delCode === '111111' ? '222222' : '111111';
+  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1', code: delWrong })).status, 400);
+  assert.equal((await anyone('POST', '/account/delete', { password: 'wrong', code: delCode })).status, 400);
+  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1', code: delCode })).status, 204);
   assert.equal((await anyone('GET', '/auth/me')).status, 401);
 });
 

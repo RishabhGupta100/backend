@@ -11,7 +11,7 @@ import { isValidEmailAddress, sendCode } from '../services/email.js';
 
 export const email = z.string().trim().toLowerCase().max(200).pipe(z.email('Enter a valid email address.'));
 export const newPassword = z.string().min(8, 'Use at least 8 characters.').max(72, 'Use 72 characters or fewer.');
-const code = z.string().regex(/^\d{6}$/, 'Enter the 6-digit code.');
+export const code = z.string().regex(/^\d{6}$/, 'Enter the 6-digit code.');
 
 export const publicUser = (user) => ({
   id: user._id,
@@ -38,17 +38,17 @@ const publicAdmin = (admin) => ({
 });
 
 const CODE_LIFETIME_MS = 10 * 60_000;
-const RESEND_COOLDOWN_MS = 45_000;
+export const RESEND_COOLDOWN_MS = 45_000;
 const MAX_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60_000;
 
-function cooldownSecondsLeft(user, purpose) {
+export function cooldownSecondsLeft(user, purpose) {
   if (user?.code?.purpose !== purpose || !user.code.sentAt) return 0;
   const elapsed = Date.now() - new Date(user.code.sentAt).getTime();
   return elapsed >= 0 && elapsed < RESEND_COOLDOWN_MS ? Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000) : 0;
 }
 
-function assertNotLocked(user) {
+export function assertNotLocked(user) {
   const lockedUntil = user?.code?.lockedUntil ? new Date(user.code.lockedUntil) : null;
   if (lockedUntil && lockedUntil > new Date()) {
     const mins = Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 60_000));
@@ -57,7 +57,7 @@ function assertNotLocked(user) {
 }
 
 /** Saves a new 6-digit OTP and sends it via Brevo. Returns false when email is not set up. */
-async function issueCode(user, purpose) {
+export async function issueCode(user, purpose) {
   const value = createCode();
   user.code = {
     purpose,
@@ -72,7 +72,7 @@ async function issueCode(user, purpose) {
 }
 
 /** Counts attempts atomically before comparing, and locks for 15 minutes after 5 wrong guesses. */
-async function redeemCode(userId, purpose, value) {
+export async function redeemCode(userId, purpose, value) {
   if (!userId) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
   const existing = await User.findById(userId).select('+code');
   if (!existing) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
@@ -216,7 +216,7 @@ authRoutes.post('/login', strict, async (req, res) => {
   }
 
   startSession(res, 'user', user);
-  res.json({ role: 'user', user: publicUser(user), redirectTo: '/app' });
+  res.json({ role: 'user', user: publicUser(user), redirectTo: '/shelf' });
 });
 
 authRoutes.post('/logout', (req, res) => {
@@ -286,12 +286,25 @@ authRoutes.post('/forgot', strict, async (req, res) => {
     throw err;
   }
   const user = await User.findOne({ email: body.email, status: 'active' }).select('+code');
-  const wait = cooldownSecondsLeft(user, 'reset');
-  const locked = user?.code?.lockedUntil && new Date(user.code.lockedUntil) > new Date();
-  // Not awaited: neither the answer nor its timing should reveal whether the account exists.
-  if (user && wait === 0 && !locked) {
-    issueCode(user, 'reset').catch((error) => console.error('Reset email failed:', error.message));
+  // Do not waste Brevo emails when no active account exists for this address.
+  if (!user) {
+    const err = new ApiError(404, 'This email does not exist.', 'email_not_found');
+    err.field = 'email';
+    throw err;
   }
+  assertNotLocked(user);
+  const wait = cooldownSecondsLeft(user, 'reset');
+  if (wait > 0) {
+    throw new ApiError(429, `Please wait ${wait}s before asking for another code.`, 'cooldown', { retryAfterSeconds: wait });
+  }
+  let sent;
+  try {
+    sent = await issueCode(user, 'reset');
+  } catch (error) {
+    console.error('Reset email failed:', error.message);
+    throw new ApiError(502, 'Could not send reset email right now. Please try again.', 'email_failed');
+  }
+  if (!sent) throw new ApiError(503, 'Email service is not configured yet.', 'email_off');
   res.json({ sent: true, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
 });
 
