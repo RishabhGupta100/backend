@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import { config } from './config.js';
 import { ApiError } from './lib/errors.js';
 import { handleErrors, limit, requireUser, sameOrigin } from './middleware/index.js';
@@ -24,7 +25,25 @@ app.use('/api', limit(600, 5), (req, res, next) => {
   next();
 });
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+let lastDbError = null;
+export const setLastDbError = (message) => { lastDbError = message || null; };
+
+const health = () => {
+  const ok = mongoose.connection.readyState === 1;
+  return {
+    ok,
+    message: ok ? 'API is running' : `API is running, but database is not connected: ${lastDbError || 'unknown reason'}`,
+  };
+};
+
+app.get('/', (req, res) => {
+  const info = health();
+  res.status(info.ok ? 200 : 503).send(info.message);
+});
+app.get('/api/health', (req, res) => {
+  const info = health();
+  res.status(info.ok ? 200 : 503).json(info);
+});
 /** Tells the page whether to read photos on the user's device, or leave it to the outside AI service. Asked before sign-in. */
 app.get('/api/reader', async (req, res) => res.json({ onDevice: !(await loadVision()) }));
 app.use('/api/auth', authRoutes);
