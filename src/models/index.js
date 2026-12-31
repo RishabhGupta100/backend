@@ -1,10 +1,13 @@
 import mongoose from 'mongoose';
 import { ROLES } from '../lib/roles.js';
 import { DEFAULT_TIMEZONE } from '../lib/dates.js';
+import { searchTerms } from '../lib/names.js';
 
 const { Schema, model } = mongoose;
 const { ObjectId } = Schema.Types;
 const timestamps = { timestamps: true };
+
+const pointSchema = new Schema({ type: { type: String, enum: ['Point'], required: true }, coordinates: { type: [Number], required: true } }, { _id: false });
 
 const userSchema = new Schema(
   {
@@ -25,10 +28,23 @@ const userSchema = new Schema(
     },
     scanUsage: { month: { type: String, default: '' }, count: { type: Number, default: 0 } },
     lastSeenAt: Date,
+    // What the public may see of this store in medicine search. Nothing is shown until the owner turns it on.
+    store: {
+      visible: { type: Boolean, default: false },
+      name: { type: String, default: '' },
+      address: { type: String, default: '' },
+      city: { type: String, default: '' },
+      pincode: { type: String, default: '' },
+      phone: { type: String, default: '' },
+      location: { type: pointSchema, default: undefined },
+      locatedBy: { type: String, enum: ['', 'address', 'area', 'pin'], default: '' },
+    },
   },
   timestamps,
 );
 userSchema.index({ createdAt: -1 });
+userSchema.index({ 'store.location': '2dsphere' });
+userSchema.index({ 'store.visible': 1 }, { partialFilterExpression: { 'store.visible': true } });
 
 const medicineSchema = new Schema(
   {
@@ -53,10 +69,16 @@ const medicineSchema = new Schema(
     status: { type: String, enum: ['active', 'finished'], default: 'active' },
     reminderDays: { type: Number, default: null },
     snoozedUntil: { type: String, default: null },
+    // Normalised words of the name and composition, for public search.
+    searchTerms: { type: [String], default: undefined },
   },
   timestamps,
 );
 medicineSchema.index({ user: 1, status: 1, expiryDate: 1 });
+medicineSchema.index({ searchTerms: 1, user: 1 });
+medicineSchema.pre('save', function keepSearchable() {
+  if (['name', 'composition', 'form'].some((path) => this.isModified(path)) || !this.searchTerms) this.searchTerms = searchTerms(this);
+});
 
 const imageSchema = new Schema(
   {

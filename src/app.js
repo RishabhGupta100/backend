@@ -9,8 +9,10 @@ import { handleErrors, limit, requireUser, sameOrigin } from './middleware/index
 import { accountRoutes } from './routes/account.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
+import { discoverRoutes } from './routes/discover.js';
 import { profileRoutes } from './routes/profile.js';
 import { imageRoutes, medicineRoutes, notificationRoutes, scanRoutes } from './routes/medicines.js';
+import { storeRoutes } from './routes/store.js';
 import { loadVision } from './services/vision.js';
 
 export const app = express();
@@ -47,8 +49,10 @@ app.get('/api/health', (req, res) => {
 /** Tells the page whether to read photos on the user's device, or leave it to the outside AI service. Asked before sign-in. */
 app.get('/api/reader', async (req, res) => res.json({ onDevice: !(await loadVision()) }));
 app.use('/api/auth', authRoutes);
+app.use('/api/discover', discoverRoutes);
 app.use('/api/account', requireUser, accountRoutes);
 app.use('/api/profile', requireUser, profileRoutes);
+app.use('/api/store', requireUser, storeRoutes);
 app.use('/api/scans', requireUser, scanRoutes);
 app.use('/api/images', requireUser, imageRoutes);
 app.use('/api/medicines', requireUser, medicineRoutes);

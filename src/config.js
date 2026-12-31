@@ -26,5 +26,7 @@ export const config = {
   jwtSecret: env.JWT_SECRET,
   encryptionKey: Buffer.from(env.ENCRYPTION_KEY, 'hex'),
   reminderHour: Math.min(23, Math.max(0, Number(env.REMINDER_HOUR ?? 9) || 0)),
+  geocoderUrl: (env.GEOCODER_URL || 'https://nominatim.openstreetmap.org').replace(/\/$/, ''),
+  geocoderAgent: env.GEOCODER_USER_AGENT || 'medicine-store-search/1.0',
   reminderTimezone: env.REMINDER_TIMEZONE || 'Asia/Kolkata',
 };

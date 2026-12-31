@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import mongoose from 'mongoose';
 import { app, setLastDbError } from './app.js';
 import { config } from './config.js';
+import { indexOldMedicines } from './services/discovery.js';
 import { scheduleReminders } from './services/reminders.js';
 
 const isAtlas = config.mongoUri.startsWith('mongodb+srv://');
@@ -63,7 +64,7 @@ async function connectMongo() {
       return true;
     } catch (error) {
       setLastDbError(error.message);
-      await mongoose.disconnect().catch(() => {});
+      await mongoose.disconnect().catch(() => { });
       if (attempt >= MAX_ATTEMPTS) {
         console.error(`[DB] Could not connect to ${target} after ${MAX_ATTEMPTS} attempts: ${error.message}`);
         console.error('[DB] Check MONGODB_URI / internet / Atlas IP whitelist, or run "npm run db:local".');
@@ -81,6 +82,9 @@ if (await connectMongo()) {
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   scheduleReminders();
 }
+const server = app.listen(config.port, () => console.log(`API ready on http://localhost:${config.port}`));
+scheduleReminders();
+indexOldMedicines().then((count) => count && console.log(`Made ${count} medicines searchable.`), (error) => console.error('Preparing medicine search failed:', error.message));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

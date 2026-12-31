@@ -147,7 +147,7 @@ function toDocument(body) {
 }
 
 const present = (medicine, today) => {
-  const { user, __v, ...rest } = medicine.toObject ? medicine.toObject() : medicine;
+  const { user, __v, searchTerms, ...rest } = medicine.toObject ? medicine.toObject() : medicine;
   return { ...rest, id: rest._id, daysLeft: daysBetween(today, rest.expiryDate) };
 };
 
