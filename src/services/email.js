@@ -27,7 +27,7 @@ const layout = (title, body) => `<!doctype html><html><body style="margin:0;back
 <div style="max-width:520px;margin:0 auto;padding:28px 16px">
 <div style="background:#fff;border:1px solid #d8eae3;border-radius:16px;overflow:hidden">
 <div style="background:#047857;padding:22px 24px;border-bottom:4px solid #065f46;text-align:center">
-<p style="margin:0;font-weight:800;font-size:20px;letter-spacing:0.3px;color:#fff">MedShelf</p>
+<p style="margin:0;font-weight:800;font-size:20px;letter-spacing:0.3px;color:#fff">DawaLok</p>
 <p style="margin:4px 0 0;font-size:13px;color:#d1fae5;font-weight:600">${escape(title)}</p>
 </div>
 <div style="padding:26px 24px">${body}</div>
@@ -120,7 +120,7 @@ export async function sendEmail({ to, subject, title, html, text }) {
 export async function sendTestEmail(toEmail, toName = 'Admin') {
   const sent = await sendEmail({
     to: { email: toEmail, name: toName },
-    subject: 'MedShelf test email',
+    subject: 'DawaLok test email',
     title: 'Email is working',
     html: `<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${escape(toName)}</strong>,</p>
 <p style="margin:0;font-size:14px;line-height:1.6;color:#4b635b">Your Brevo email configuration saved in <strong>Admin &gt; Integrations</strong> is working properly. You can ignore this email.</p>`,
@@ -134,27 +134,27 @@ const CODE_EMAILS = {
   verify: {
     title: 'Email Verification OTP',
     subject: 'verification code',
-    intro: 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:',
+    intro: 'Welcome to DawaLok! Use the one-time code below to verify your email address and activate your account:',
   },
   reset: {
     title: 'Password Reset Verification',
     subject: 'password reset code',
-    intro: 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:',
+    intro: 'We received a request to reset your DawaLok password. Use the one-time code below to choose a new password:',
   },
   change_password: {
     title: 'Confirm Your New Password',
     subject: 'password change code',
-    intro: 'We received a request to change your MedShelf password. Enter the one-time code below to confirm:',
+    intro: 'We received a request to change your DawaLok password. Enter the one-time code below to confirm:',
   },
   change_email: {
     title: 'Confirm Your New Email',
     subject: 'email change code',
-    intro: 'Enter the one-time code below to verify this new email address and switch your MedShelf account to it:',
+    intro: 'Enter the one-time code below to verify this new email address and switch your DawaLok account to it:',
   },
   delete: {
     title: 'Delete Account Verification',
     subject: 'account deletion code',
-    intro: 'We received a request to permanently delete your MedShelf account and all saved medicines, photos, and reminders. Enter the one-time code below to confirm:',
+    intro: 'We received a request to permanently delete your DawaLok account and all saved medicines, photos, and reminders. Enter the one-time code below to confirm:',
   },
 };
 
@@ -168,7 +168,7 @@ export function sendCode(user, code, purpose) {
   const safeName = escape(user.name || 'there');
   return sendEmail({
     to: user,
-    subject: `${code} is your MedShelf ${subject}`,
+    subject: `${code} is your DawaLok ${subject}`,
     title,
     html: `<p style="margin:0 0 10px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${safeName}</strong>,</p>
 <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#4b635b">${intro}</p>

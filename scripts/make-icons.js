@@ -18,7 +18,7 @@ const pills = pockets
   .join('');
 await sharp(
   Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" font-family="Segoe UI, Arial, sans-serif"><rect width="1200" height="630" fill="#f4f6f5"/>
-<svg x="96" y="80" width="56" height="56" viewBox="0 0 64 64">${icon.replace(/<\/?svg[^>]*>/g, '')}</svg><text x="168" y="120" font-size="34" font-weight="700" fill="#15211f">MedShelf</text>
+<svg x="96" y="80" width="56" height="56" viewBox="0 0 64 64">${icon.replace(/<\/?svg[^>]*>/g, '')}</svg><text x="168" y="120" font-size="34" font-weight="700" fill="#15211f">DawaLok</text>
 <text x="96" y="250" font-size="66" font-weight="700" letter-spacing="-2" fill="#15211f">Know what expires</text><text x="96" y="326" font-size="66" font-weight="700" letter-spacing="-2" fill="#15211f">before it does</text>
 <rect x="96" y="392" width="1008" height="144" rx="30" fill="#dfe6e4"/>${pills}</svg>`),
 ).png().toFile(file('og.png'));

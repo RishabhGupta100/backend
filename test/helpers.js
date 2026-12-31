@@ -21,7 +21,7 @@ export async function start() {
   const db = await MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
   await mongoose.connect(db.getUri('test'));
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
-  await saveIntegration('brevo', { enabled: true, secret: 'test-brevo-key', settings: { senderEmail: 'noreply@example.com', senderName: 'MedShelf' } });
+  await saveIntegration('brevo', { enabled: true, secret: 'test-brevo-key', settings: { senderEmail: 'noreply@example.com', senderName: 'DawaLok' } });
   const server = await new Promise((resolve) => {
     const listening = app.listen(0, () => resolve(listening));
   });

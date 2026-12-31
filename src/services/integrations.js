@@ -20,9 +20,9 @@ export const PROVIDERS = {
   gemini: {
     name: 'Google Gemini',
     optional: true,
-    purpose: 'Reads medicine photos in place of MedShelf\'s own agent',
+    purpose: 'Reads medicine photos in place of DawaLok\'s own agent',
     switchLabel: 'Use an API key to read photos',
-    switchHelp: 'On: every photo is sent to Google Gemini with your key. Off: MedShelf\'s own agent reads photos on this server, and no key is used.',
+    switchHelp: 'On: every photo is sent to Google Gemini with your key. Off: DawaLok\'s own agent reads photos on this server, and no key is used.',
     secretLabel: 'API key',
     keyUrl: 'https://aistudio.google.com/api-keys',
     fields: [
@@ -54,7 +54,7 @@ export const PROVIDERS = {
     keyUrl: 'https://app.brevo.com/settings/keys/api',
     fields: [
       { key: 'senderEmail', label: 'Sender email', type: 'email', default: '', help: 'Must be a verified sender in Brevo.' },
-      { key: 'senderName', label: 'Sender name', default: 'MedShelf' },
+      { key: 'senderName', label: 'Sender name', default: 'DawaLok' },
       { key: 'replyTo', label: 'Reply-to email', type: 'email', default: '', optional: true, help: 'Where replies from users should go.' },
     ],
     async check(secret) {
