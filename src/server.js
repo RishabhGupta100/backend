@@ -81,10 +81,8 @@ async function connectMongo() {
 if (await connectMongo()) {
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   scheduleReminders();
+  indexOldMedicines().then((count) => count && console.log(`Made ${count} medicines searchable.`), (error) => console.error('Preparing medicine search failed:', error.message));
 }
-const server = app.listen(config.port, () => console.log(`API ready on http://localhost:${config.port}`));
-scheduleReminders();
-indexOldMedicines().then((count) => count && console.log(`Made ${count} medicines searchable.`), (error) => console.error('Preparing medicine search failed:', error.message));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
