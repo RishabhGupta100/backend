@@ -47,9 +47,35 @@ const confirmPassword = async (req, password) => {
   return user;
 };
 
+/** Sends a code to the account's own email, after checking the current password. */
+const sendOwnCode = (purpose) => async (req, res) => {
+  const body = parse(z.object({ password: z.string().min(1, 'Enter your password.').max(200) }), req.body);
+  const user = await User.findById(req.user._id).select('+passwordHash +code');
+  if (!(await checkPassword(body.password, user.passwordHash))) {
+    throw badRequest('Your current password is incorrect.', 'bad_password');
+  }
+  assertNotLocked(user);
+  const wait = cooldownSecondsLeft(user, purpose);
+  if (wait > 0) {
+    throw new ApiError(429, `Please wait ${wait}s before asking for another code.`, 'cooldown', { retryAfterSeconds: wait });
+  }
+  let sent;
+  try {
+    sent = await issueCode(user, purpose);
+  } catch (error) {
+    console.error(`OTP email failed (${purpose}):`, error.message);
+    throw new ApiError(502, 'Could not send verification email right now. Please try again.', 'email_failed');
+  }
+  if (!sent) throw new ApiError(503, 'Email service is not configured yet.', 'email_off');
+  res.json({ sent: true, email: user.email, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
+};
+
+accountRoutes.post('/password/send-otp', limit(10, 15), sendOwnCode('change_password'));
+
 accountRoutes.post('/password', limit(10, 15), async (req, res) => {
-  const body = parse(z.object({ current: z.string().max(200), password: newPassword }), req.body);
-  const user = await confirmPassword(req, body.current);
+  const body = parse(z.object({ current: z.string().max(200), password: newPassword, code: otpCode }), req.body);
+  await confirmPassword(req, body.current);
+  const user = await redeemCode(req.user._id, 'change_password', body.code);
   user.passwordHash = await hashPassword(body.password);
   user.tokenVersion += 1;
   await user.save();
@@ -128,27 +154,7 @@ accountRoutes.post('/email/verify', limit(10, 15), async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
-accountRoutes.post('/delete/send-otp', limit(10, 15), async (req, res) => {
-  const body = parse(z.object({ password: z.string().min(1, 'Enter your password.').max(200) }), req.body);
-  const user = await User.findById(req.user._id).select('+passwordHash +code');
-  if (!(await checkPassword(body.password, user.passwordHash))) {
-    throw badRequest('Your current password is incorrect.', 'bad_password');
-  }
-  assertNotLocked(user);
-  const wait = cooldownSecondsLeft(user, 'delete');
-  if (wait > 0) {
-    throw new ApiError(429, `Please wait ${wait}s before asking for another code.`, 'cooldown', { retryAfterSeconds: wait });
-  }
-  let sent;
-  try {
-    sent = await issueCode(user, 'delete');
-  } catch (error) {
-    console.error('Delete OTP email failed:', error.message);
-    throw new ApiError(502, 'Could not send verification email right now. Please try again.', 'email_failed');
-  }
-  if (!sent) throw new ApiError(503, 'Email service is not configured yet.', 'email_off');
-  res.json({ sent: true, email: user.email, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
-});
+accountRoutes.post('/delete/send-otp', limit(10, 15), sendOwnCode('delete'));
 
 accountRoutes.post('/delete', limit(10, 15), async (req, res) => {
   const body = parse(z.object({ password: z.string().min(1, 'Enter your password.').max(200), code: otpCode }), req.body);

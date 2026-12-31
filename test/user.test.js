@@ -171,15 +171,33 @@ test('email codes and password reset', async () => {
   assert.equal((await reset(code())).status, 400, 'a code works once');
   assert.equal((await call('GET', '/auth/me')).status, 401, 'other devices are signed out');
 
+  const change = (body) => anyone('POST', '/account/password', { current: 'new-password-1', password: 'new-password-2', ...body });
+  assert.equal((await change({})).status, 400, 'a password change needs a code');
+  assert.equal((await change({ code: '123456' })).status, 400, 'no code was sent yet');
+  assert.equal((await anyone('POST', '/account/password/send-otp', { password: 'wrong' })).status, 400);
+  const passwordOtp = await anyone('POST', '/account/password/send-otp', { password: 'new-password-1' });
+  assert.deepEqual([passwordOtp.status, passwordOtp.body.email], [200, 'c@example.com']);
+  assert.match(mail.at(-1).subject, /password change code/);
+  assert.equal((await anyone('POST', '/account/password/send-otp', { password: 'new-password-1' })).status, 429, 'resend cooldown enforced');
+  assert.equal((await change({ code: code() === '000000' ? '000001' : '000000' })).status, 400);
+  assert.equal((await change({ code: code(), current: 'wrong' })).status, 400);
+  const otherDevice = site.client();
+  assert.equal((await otherDevice('POST', '/auth/login', { email: 'c@example.com', password: 'new-password-1' })).status, 200);
+  assert.equal((await change({ code: code() })).status, 204);
+  assert.equal((await anyone('GET', '/auth/me')).status, 200, 'this device stays signed in');
+  assert.equal((await otherDevice('GET', '/auth/me')).status, 401, 'other devices are signed out');
+  assert.equal((await otherDevice('POST', '/auth/login', { email: 'c@example.com', password: 'new-password-1' })).status, 401);
+  assert.equal((await otherDevice('POST', '/auth/login', { email: 'c@example.com', password: 'new-password-2' })).status, 200);
+
   await anyone('POST', '/medicines', medicine());
   assert.equal((await anyone('POST', '/account/delete/send-otp', { password: 'wrong' })).status, 400);
-  const delOtpSent = await anyone('POST', '/account/delete/send-otp', { password: 'new-password-1' });
+  const delOtpSent = await anyone('POST', '/account/delete/send-otp', { password: 'new-password-2' });
   assert.equal(delOtpSent.status, 200);
   const delCode = mail.at(-1).subject.slice(0, 6);
   const delWrong = delCode === '111111' ? '222222' : '111111';
-  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1', code: delWrong })).status, 400);
+  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-2', code: delWrong })).status, 400);
   assert.equal((await anyone('POST', '/account/delete', { password: 'wrong', code: delCode })).status, 400);
-  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-1', code: delCode })).status, 204);
+  assert.equal((await anyone('POST', '/account/delete', { password: 'new-password-2', code: delCode })).status, 204);
   assert.equal((await anyone('GET', '/auth/me')).status, 401);
 });
 

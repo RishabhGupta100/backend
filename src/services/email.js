@@ -130,31 +130,37 @@ export async function sendTestEmail(toEmail, toName = 'Admin') {
   return true;
 }
 
+const CODE_EMAILS = {
+  verify: {
+    title: 'Email Verification OTP',
+    subject: 'verification code',
+    intro: 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:',
+  },
+  reset: {
+    title: 'Password Reset Verification',
+    subject: 'password reset code',
+    intro: 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:',
+  },
+  change_password: {
+    title: 'Confirm Your New Password',
+    subject: 'password change code',
+    intro: 'We received a request to change your MedShelf password. Enter the one-time code below to confirm:',
+  },
+  change_email: {
+    title: 'Confirm Your New Email',
+    subject: 'email change code',
+    intro: 'Enter the one-time code below to verify this new email address and switch your MedShelf account to it:',
+  },
+  delete: {
+    title: 'Delete Account Verification',
+    subject: 'account deletion code',
+    intro: 'We received a request to permanently delete your MedShelf account and all saved medicines, photos, and reminders. Enter the one-time code below to confirm:',
+  },
+};
+
 export function sendCode(user, code, purpose) {
-  const isReset = purpose === 'reset';
   const isDelete = purpose === 'delete';
-  const isChangeEmail = purpose === 'change_email';
-  const title = isDelete
-    ? 'Delete Account Verification'
-    : isChangeEmail
-      ? 'Confirm Your New Email'
-      : isReset
-        ? 'Password Reset Verification'
-        : 'Email Verification OTP';
-  const subject = isDelete
-    ? `${code} is your MedShelf account deletion code`
-    : isChangeEmail
-      ? `${code} is your MedShelf email change code`
-      : isReset
-        ? `${code} is your MedShelf password reset code`
-        : `${code} is your MedShelf verification code`;
-  const intro = isDelete
-    ? 'We received a request to permanently delete your MedShelf account and all saved medicines, photos, and reminders. Enter the one-time code below to confirm:'
-    : isChangeEmail
-      ? 'Enter the one-time code below to verify this new email address and switch your MedShelf account to it:'
-      : isReset
-        ? 'We received a request to reset your MedShelf password. Use the one-time code below to choose a new password:'
-        : 'Welcome to MedShelf! Use the one-time code below to verify your email address and activate your account:';
+  const { title, subject, intro } = CODE_EMAILS[purpose];
   const accent = isDelete ? '#c81e3f' : '#047857';
   const accentDeep = isDelete ? '#9f1239' : '#065f46';
   const accentSoft = isDelete ? '#fdecef' : '#e6f6f0';
@@ -162,7 +168,7 @@ export function sendCode(user, code, purpose) {
   const safeName = escape(user.name || 'there');
   return sendEmail({
     to: user,
-    subject,
+    subject: `${code} is your MedShelf ${subject}`,
     title,
     html: `<p style="margin:0 0 10px;font-size:15px;line-height:1.5;color:#11221c">Hello <strong>${safeName}</strong>,</p>
 <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#4b635b">${intro}</p>
