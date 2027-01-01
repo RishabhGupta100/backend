@@ -21,9 +21,9 @@ export const PROVIDERS = {
   gemini: {
     name: 'Google Gemini',
     optional: true,
-    purpose: 'Reads medicine photos in place of DawaLok\'s own agent',
+    purpose: 'Reads medicine photos in place of PingPharma\'s own agent',
     switchLabel: 'Use an API key to read photos',
-    switchHelp: 'On: every photo is sent to Google Gemini with your key. Off: DawaLok\'s own agent reads photos on this server, and no key is used.',
+    switchHelp: 'On: every photo is sent to Google Gemini with your key. Off: PingPharma\'s own agent reads photos on this server, and no key is used.',
     secretLabel: 'API key',
     keyUrl: 'https://aistudio.google.com/api-keys',
     fields: [
@@ -55,7 +55,7 @@ export const PROVIDERS = {
     keyUrl: 'https://app.brevo.com/settings/keys/api',
     fields: [
       { key: 'senderEmail', label: 'Sender email', type: 'email', default: '', help: 'Must be a verified sender in Brevo.' },
-      { key: 'senderName', label: 'Sender name', default: 'DawaLok' },
+      { key: 'senderName', label: 'Sender name', default: 'PingPharma' },
       { key: 'replyTo', label: 'Reply-to email', type: 'email', default: '', optional: true, help: 'Where replies from users should go.' },
     ],
     async check(secret) {
@@ -74,7 +74,7 @@ export const PROVIDERS = {
     keyUrl: 'https://developers.facebook.com/apps',
     optional: true,
     switchLabel: 'Send WhatsApp reminders',
-    switchHelp: 'Needs a template approved by Meta: type Utility, with the text "Hello {{1}}, your medicine reminder from DawaLok: {{2}}. Check these first: {{3}}. Open your shelf to see all."',
+    switchHelp: 'Needs a template approved by Meta: type Utility, with the text "Hello {{1}}, your medicine reminder from PingPharma: {{2}}. Check these first: {{3}}. Open your shelf to see all."',
     fields: [
       { key: 'phoneNumberId', label: 'Phone number ID', default: '', pattern: /^\d{5,25}$/ },
       { key: 'businessAccountId', label: 'Business account ID', default: '', optional: true, pattern: /^\d{5,25}$/, help: 'Lets Check connection see if the template is approved.' },

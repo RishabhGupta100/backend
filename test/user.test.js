@@ -46,7 +46,7 @@ test('scan, save, use, and keep it private', async () => {
   await saveIntegration('gemini', { enabled: false, settings: { model: 'gemini-3.5-flash-lite', monthlyScanLimit: 4 } });
   assert.equal((await call('POST', '/scans', await photoForm())).body.status, 'not_medicine');
   assert.equal(providers.calls.gemini.length, before);
-  assert.equal((await models.Scan.findOne().sort({ _id: -1 })).model, 'dawalok-agent');
+  assert.equal((await models.Scan.findOne().sort({ _id: -1 })).model, 'pingpharma-agent');
 
   // The browser reads the photo and sends the lines it found.
   assert.equal((await call('GET', '/reader')).body.onDevice, true);
@@ -108,7 +108,7 @@ test('reminders: 7 day default, one email per run, no repeats', async () => {
   const list = () => call('GET', '/notifications').then((res) => res.body);
   assert.equal((await list()).unread, 2);
 
-  await saveIntegration('brevo', { enabled: true, secret: 'brevo-secret-1234', settings: { senderEmail: 'hi@example.com', senderName: 'DawaLok' } });
+  await saveIntegration('brevo', { enabled: true, secret: 'brevo-secret-1234', settings: { senderEmail: 'hi@example.com', senderName: 'PingPharma' } });
   const mail = providers.calls.brevo;
   mail.length = 0;
   await models.User.updateOne({ email: 'r@example.com' }, { emailVerified: false });

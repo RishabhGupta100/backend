@@ -52,7 +52,7 @@ scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (re
   const usage = { model: AGENT };
   const errors = [];
 
-  // The switch in Admin > Integrations decides who reads: Gemini when it is on, DawaLok's own agent when it is off.
+  // The switch in Admin > Integrations decides who reads: Gemini when it is on, PingPharma's own agent when it is off.
   // The agent runs in the user's browser and sends the text lines it found. The rules are applied here.
   let fields = null;
   let sure = false;

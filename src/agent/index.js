@@ -1,7 +1,7 @@
-// DawaLok's rules. The reading itself happens in the user's browser (frontend/src/agent), so the server needs no models.
+// PingPharma's rules. The reading itself happens in the user's browser (frontend/src/agent), so the server needs no models.
 import { findName, namesMatch, parsePack } from './parse.js';
 
-export const AGENT = 'dawalok-agent';
+export const AGENT = 'pingpharma-agent';
 
 /** Evaluates multi-look OCR lines into medicine fields + confidence flags. */
 export function evaluateSeen(seen) {
