@@ -53,14 +53,27 @@ function label({ address = {}, name, display_name: full = '' }) {
 
 const cityOf = (address) => address.city || address.town || address.village || address.county || address.state_district || '';
 
+const areasOf = (address) => [address.neighbourhood, address.residential, address.quarter, address.suburb, address.hamlet, address.village].filter(Boolean);
+const pincodeOf = (address) => {
+  const postcode = address.postcode?.replace(/\s/g, '') ?? '';
+  return PINCODE.test(postcode) ? postcode : '';
+};
+
 /** The written address of a point, or null outside India or where the map has no name for it. */
 export async function addressAt({ lat, lng }) {
-  const { address } = await ask({ lat, lon: lng, zoom: 18 }, { path: 'reverse', keep: false });
+  const at = (zoom) => ask({ lat, lon: lng, zoom }, { path: 'reverse', keep: false });
+  const { address } = await at(18);
   if (address?.country_code !== 'in') return null;
+  // Many Indian streets have no name on the map, and then the exact answer is only a city. The wider one names the locality.
+  const wider = (!areasOf(address).length || !pincodeOf(address)) && (await at(14).catch(() => null))?.address;
+  const around = wider?.country_code === 'in' ? wider : {};
   const street = [address.house_number, address.road].filter(Boolean).join(' ');
-  const parts = [...new Set([street, address.neighbourhood, address.suburb || address.quarter || address.village].filter(Boolean))];
-  const postcode = address.postcode?.replace(/\s/g, '') ?? '';
-  return { address: parts.join(', ').slice(0, 200), city: cityOf(address).slice(0, 60), pincode: PINCODE.test(postcode) ? postcode : '' };
+  const areas = areasOf(address).length ? areasOf(address) : areasOf(around);
+  return {
+    address: [...new Set([street, ...areas].filter(Boolean))].join(', ').slice(0, 200),
+    city: (cityOf(address) || cityOf(around)).slice(0, 60),
+    pincode: pincodeOf(address) || pincodeOf(around),
+  };
 }
 
 /** Cities, areas and pincodes that match what a person typed. */

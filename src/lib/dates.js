@@ -20,6 +20,16 @@ export function todayIn(tz = DEFAULT_TIMEZONE, now = new Date()) {
 export const addDays = (iso, days) => new Date(toUtc(iso) + days * DAY).toISOString().slice(0, 10);
 export const daysBetween = (from, to) => Math.round((toUtc(to) - toUtc(from)) / DAY);
 
+/** The same day some months later, or the last day of a shorter month. */
+export function addMonths(iso, months) {
+  const [year, month, day] = iso.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month - 1 + months + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1 + months, Math.min(day, lastDay))).toISOString().slice(0, 10);
+}
+
+/** The last moment of a day in India, where plans and coupons are sold. */
+export const endOfDay = (iso) => new Date(`${iso}T23:59:59.999+05:30`);
+
 export function isRealDate(iso) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
   const ms = toUtc(iso);

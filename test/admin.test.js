@@ -16,7 +16,7 @@ test('only admins reach admin endpoints', async () => {
     ['GET', '/admin/integrations'],
     ['GET', '/admin/audit'],
     ['GET', '/admin/team'],
-    ['PUT', '/admin/integrations/brevo', { secret: 'brevo-key-abcd1234', settings: { senderEmail: 'a@b.co', senderName: 'X' } }],
+    ['PUT', '/admin/integrations/brevo', { secret: 'brevo-key-abcd1234', password: 'admin-password', settings: { senderEmail: 'a@b.co', senderName: 'X' } }],
     ['DELETE', `/admin/users/${user.id}`, { confirmEmail: 'u@example.com' }],
   ];
   const adminCall = await site.signInAdmin('admin');
@@ -32,7 +32,7 @@ test('API keys are encrypted and never sent back', async () => {
   await admin('POST', '/admin/login', { email: 'admin@example.com', password: 'admin-password' });
   const secret = 'AIzaSecretValue-9876';
   const settings = { model: 'gemini-3.5-flash-lite', secondModel: '', monthlyScanLimit: 300 };
-  const saved = await call('PUT', '/admin/integrations/gemini', { secret, settings });
+  const saved = await call('PUT', '/admin/integrations/gemini', { secret, settings, password: 'admin-password' });
   assert.equal(saved.status, 200);
   assert.ok(!JSON.stringify(saved.body).includes(secret));
   assert.equal(saved.body.integrations[0].secretHint, '••••9876');

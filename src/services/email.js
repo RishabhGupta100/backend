@@ -91,12 +91,12 @@ export async function testEmailConnection() {
 }
 
 /** Returns false when email has not been set up, and throws when Brevo refuses the message. */
-export async function sendEmail({ to, subject, title, html, text }) {
+export async function sendEmail({ to, copies = [], subject, title, html, text }) {
   const brevo = await getBrevoConfig();
   if (!brevo) return false;
   const payload = {
     sender: { email: brevo.settings.senderEmail, name: brevo.settings.senderName },
-    to: [{ email: to.email, name: to.name }],
+    to: [{ email: to.email, name: to.name }, ...copies.filter((email) => email !== to.email).map((email) => ({ email }))],
     subject,
     htmlContent: layout(title, html),
     textContent: text,
@@ -151,6 +151,11 @@ const CODE_EMAILS = {
     subject: 'email change code',
     intro: 'Enter the one-time code below to verify this new email address and switch your DawaLok account to it:',
   },
+  reminder_email: {
+    title: 'Get Medicine Reminders',
+    subject: 'reminder email code',
+    intro: 'Someone wants to send medicine expiry reminders from their DawaLok account to this address. If you agree, give them this one-time code:',
+  },
   delete: {
     title: 'Delete Account Verification',
     subject: 'account deletion code',
@@ -177,10 +182,10 @@ export function sendCode(user, code, purpose) {
 <div style="font-size:30px;font-weight:800;letter-spacing:7px;color:${accentDeep};font-family:'Courier New',Courier,monospace;padding-left:7px">${escape(code)}</div>
 </div>
 <div style="background:#f6fbf9;border-left:4px solid ${accent};border-radius:0 8px 8px 0;padding:10px 12px;font-size:13px;line-height:1.5;color:#4b635b;margin:0 0 14px">
-This code expires in <strong style="color:${accentDeep}">10 minutes</strong>. Never share this code with anyone.
+This code expires in <strong style="color:${accentDeep}">10 minutes</strong>. ${purpose === 'reminder_email' ? 'Share it only if you know who asked.' : 'Never share this code with anyone.'}
 </div>
 <p style="margin:0;color:#4b635b;font-size:13px">If you did not request this, you can safely ignore this email.</p>`,
-    text: `Hello ${user.name || 'there'},\n\n${intro}\n\nCode: ${code}\n\nThis code is valid for 10 minutes. Never share this code with anyone.`,
+    text: `Hello ${user.name || 'there'},\n\n${intro}\n\nCode: ${code}\n\nThis code is valid for 10 minutes. ${purpose === 'reminder_email' ? 'Share it only if you know who asked.' : 'Never share this code with anyone.'}`,
   });
 }
 
@@ -193,7 +198,7 @@ export const daysLeftText = (days) => {
   return `${days} day${days === 1 ? '' : 's'} left`;
 };
 
-export function sendDigest(user, items) {
+export function sendDigest(user, items, copies = []) {
   const expired = items.filter((item) => item.daysLeft < 0).length;
   const expiring = items.length - expired;
   const count = (n) => `${n} medicine${n === 1 ? '' : 's'}`;
@@ -210,6 +215,7 @@ export function sendDigest(user, items) {
     .join('');
   return sendEmail({
     to: user,
+    copies,
     subject: title,
     title,
     html: `<table style="width:100%;border-collapse:collapse;margin:8px 0 24px;font-size:15px;line-height:1.5">${rows}</table>

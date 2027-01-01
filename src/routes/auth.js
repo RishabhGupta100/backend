@@ -7,6 +7,7 @@ import { ApiError, badRequest } from '../lib/errors.js';
 import { audit, limit, parse, requireUser } from '../middleware/index.js';
 import { Admin, User } from '../models/index.js';
 import { ROLES } from '../lib/roles.js';
+import { publicUserPlan } from '../services/billing.js';
 import { isValidEmailAddress, sendCode } from '../services/email.js';
 
 export const email = z.string().trim().toLowerCase().max(200).pipe(z.email('Enter a valid email address.'));
@@ -23,6 +24,7 @@ export const publicUser = (user) => ({
   timezone: user.timezone,
   emailVerified: user.emailVerified,
   reminders: user.reminders,
+  plan: publicUserPlan(user.plan),
 });
 
 const publicAdmin = (admin) => ({
@@ -57,10 +59,11 @@ export function assertNotLocked(user) {
 }
 
 /** Saves a new 6-digit OTP and sends it via Brevo. Returns false when email is not set up. */
-export async function issueCode(user, purpose) {
+export async function issueCode(user, purpose, otherEmail) {
   const value = createCode();
   user.code = {
     purpose,
+    ...(otherEmail && { pendingEmail: otherEmail }),
     hash: hashCode(value, user._id),
     expiresAt: new Date(Date.now() + CODE_LIFETIME_MS),
     attempts: 0,
@@ -68,7 +71,7 @@ export async function issueCode(user, purpose) {
     lockedUntil: null,
   };
   await user.save();
-  return sendCode(user, value, purpose);
+  return sendCode(otherEmail ? { email: otherEmail } : user, value, purpose);
 }
 
 /** Counts attempts atomically before comparing, and locks for 15 minutes after 5 wrong guesses. */

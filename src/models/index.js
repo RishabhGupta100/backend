@@ -9,6 +9,18 @@ const timestamps = { timestamps: true };
 
 const pointSchema = new Schema({ type: { type: String, enum: ['Point'], required: true }, coordinates: { type: [Number], required: true } }, { _id: false });
 
+/** What a user has now. Name and length are copied, so later changes to the plan do not rewrite what was bought. */
+const userPlanSchema = new Schema(
+  {
+    plan: { type: ObjectId, ref: 'Plan', required: true },
+    name: { type: String, required: true },
+    startsAt: { type: Date, required: true },
+    endsAt: { type: Date, required: true },
+    source: { type: String, enum: ['payment', 'free', 'admin'], required: true },
+  },
+  { _id: false },
+);
+
 const userSchema = new Schema(
   {
     name: { type: String, required: true },
@@ -28,7 +40,15 @@ const userSchema = new Schema(
     },
     scanUsage: { month: { type: String, default: '' }, count: { type: Number, default: 0 } },
     lastSeenAt: Date,
-    // What the public may see of this store in medicine search. Nothing is shown until the owner turns it on.
+    plan: { type: userPlanSchema, default: undefined },
+    // Other addresses that get the reminders too. Each was confirmed with a code.
+    extraEmails: { type: [String], default: undefined },
+    whatsapp: { on: { type: Boolean, default: false }, number: { type: String, default: '' } },
+    // Payments already turned into plan time, so none counts twice.
+    paidFor: { type: [ObjectId], default: undefined, select: false },
+    // Set while a checkout is being prepared, so two taps cannot make two.
+    checkoutLock: { type: Date, select: false },
+    // What the public may see of this store in medicine search. Hidden until the owner saves a complete store address or turns it on.
     store: {
       visible: { type: Boolean, default: false },
       name: { type: String, default: '' },
@@ -43,6 +63,7 @@ const userSchema = new Schema(
   timestamps,
 );
 userSchema.index({ createdAt: -1 });
+userSchema.index({ 'plan.plan': 1 });
 userSchema.index({ 'store.location': '2dsphere' });
 userSchema.index({ 'store.visible': 1 }, { partialFilterExpression: { 'store.visible': true } });
 
@@ -124,6 +145,12 @@ const notificationSchema = new Schema(
       claimedAt: Date,
       attempts: { type: Number, default: 0 },
     },
+    whatsapp: {
+      status: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'skipped'], default: 'skipped' },
+      batch: String,
+      claimedAt: Date,
+      attempts: { type: Number, default: 0 },
+    },
   },
   timestamps,
 );
@@ -156,6 +183,79 @@ const integrationSchema = new Schema(
   { ...timestamps, minimize: false },
 );
 
+export const PLAN_MONTHS = [1, 3, 6, 12];
+/** The shelf page lists this many medicines, so no shelf can hold more. */
+export const MAX_SHELF = 2000;
+// What a plan allows. reminderEmails counts the account's own address.
+const allowances = (shelfLimit) => ({
+  shelfLimit: { type: Number, default: shelfLimit },
+  reminderEmails: { type: Number, default: 1 },
+  whatsapp: { type: Boolean, default: false },
+});
+/** One document, 'free': what people without a plan may do. */
+const allowanceSchema = new Schema({ _id: String, ...allowances(50) }, timestamps);
+const planSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    description: { type: String, default: '' },
+    features: { type: [String], default: [] },
+    badge: { type: String, default: '' },
+    // One entry for each length the plan is sold for. Amounts are in rupees, for the whole period.
+    prices: [{ _id: false, months: { type: Number, enum: PLAN_MONTHS, required: true }, price: { type: Number, required: true, min: 0 }, oldPrice: { type: Number, default: null } }],
+    active: { type: Boolean, default: false },
+    position: { type: Number, default: 1 },
+    ...allowances(MAX_SHELF),
+  },
+  timestamps,
+);
+// "Gold" and "gold" are the same plan.
+planSchema.index({ name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
+
+const couponSchema = new Schema(
+  {
+    code: { type: String, required: true, unique: true },
+    type: { type: String, enum: ['percent', 'amount'], required: true },
+    // Percent, or rupees. The other amounts are rupees too.
+    value: { type: Number, required: true },
+    maxDiscount: { type: Number, default: null },
+    minAmount: { type: Number, default: null },
+    // Empty lists mean every plan and every length.
+    plans: [{ type: ObjectId, ref: 'Plan' }],
+    months: { type: [Number], default: [] },
+    endsOn: { type: String, default: null },
+    maxUses: { type: Number, default: null },
+    perUser: { type: Number, default: 1 },
+    active: { type: Boolean, default: true },
+    // Paid orders, plus the ones being paid right now.
+    used: { type: Number, default: 0 },
+  },
+  timestamps,
+);
+
+const paymentSchema = new Schema(
+  {
+    user: { type: ObjectId, ref: 'User', required: true },
+    plan: { type: ObjectId, ref: 'Plan', required: true },
+    planName: { type: String, required: true },
+    months: { type: Number, required: true },
+    // In paise, as Razorpay counts.
+    listAmount: { type: Number, required: true },
+    amount: { type: Number, required: true },
+    coupon: { type: ObjectId, ref: 'Coupon', default: null },
+    couponCode: { type: String, default: '' },
+    couponHeld: { type: Boolean, default: false },
+    status: { type: String, enum: ['pending', 'paid', 'expired', 'cancelled', 'failed'], default: 'pending' },
+    // True once the plan time was given for it.
+    granted: { type: Boolean, default: false },
+    linkId: { type: String, default: null },
+    razorpayPaymentId: { type: String, default: '' },
+    paidAt: { type: Date, default: null },
+  },
+  timestamps,
+);
+paymentSchema.index({ user: 1, createdAt: -1 });
+paymentSchema.index({ status: 1, granted: 1 });
+
 const auditSchema = new Schema(
   {
     admin: { type: ObjectId, ref: 'Admin' },
@@ -176,4 +276,8 @@ export const Scan = model('Scan', scanSchema);
 export const Notification = model('Notification', notificationSchema);
 export const Admin = model('Admin', adminSchema);
 export const Integration = model('Integration', integrationSchema);
+export const Allowance = model('Allowance', allowanceSchema);
+export const Plan = model('Plan', planSchema);
+export const Coupon = model('Coupon', couponSchema);
+export const Payment = model('Payment', paymentSchema);
 export const AuditLog = model('AuditLog', auditSchema);

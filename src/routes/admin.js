@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { checkPassword, endSession, hashPassword, startSession } from '../lib/auth.js';
 import { createTemporaryPassword } from '../lib/crypto.js';
-import { addDays, todayIn } from '../lib/dates.js';
+import { addDays, isRealDate, todayIn } from '../lib/dates.js';
 import { ApiError, badRequest, notFound } from '../lib/errors.js';
 import { ROLES } from '../lib/roles.js';
 import { allow, audit, limit, objectId, parse, requireAdmin } from '../middleware/index.js';
-import { Admin, AuditLog, Medicine, Notification, Scan, User } from '../models/index.js';
+import { Admin, Allowance, AuditLog, Coupon, MAX_SHELF, Medicine, Notification, PLAN_MONTHS, Payment, Plan, Scan, User } from '../models/index.js';
+import { freeAccess, planAccess } from '../services/access.js';
+import { publicPayment, publicUserPlan, setUserPlan } from '../services/billing.js';
 import { checkIntegration, describeIntegrations, getProvider, listModels, removeIntegration, saveIntegration } from '../services/integrations.js';
 import { sendTestEmail, testEmailConnection } from '../services/email.js';
 import { runReminders } from '../services/reminders.js';
@@ -140,6 +142,7 @@ const listedUser = (user, medicines = 0) => ({
   timezone: user.timezone,
   scansThisMonth: user.scanUsage.month === todayIn(user.timezone).slice(0, 7) ? user.scanUsage.count : 0,
   medicines,
+  plan: publicUserPlan(user.plan),
   lastSeenAt: user.lastSeenAt,
   createdAt: user.createdAt,
 });
@@ -181,6 +184,29 @@ adminRoutes.patch('/users/:id', allow('users.manage'), async (req, res) => {
   await user.save();
   await audit(req, status === 'suspended' ? 'Suspended user' : 'Reactivated user', user.email);
   res.json({ user: listedUser(user, await Medicine.countDocuments({ user: user._id, status: 'active' })) });
+});
+
+const endDate = z.string().refine(isRealDate, 'Choose a real date.');
+adminRoutes.put('/users/:id/plan', allow('users.manage'), async (req, res) => {
+  const body = parse(
+    z.union([
+      z.object({ plan: z.null() }),
+      z.object({ plan: objectId, endsOn: endDate.refine((date) => date <= addDays(todayIn(), 3660), 'Choose a date in the next 10 years.') }),
+      z.object({ plan: objectId, months: z.number().refine((months) => PLAN_MONTHS.includes(months)) }),
+    ], 'Choose a plan, and how long it lasts.'),
+    req.body,
+  );
+  const before = await findUser(req);
+  const user = await setUserPlan(before, body);
+  if (!user) throw notFound('User');
+  const text = (plan) => (plan ? `${plan.name} until ${todayIn(undefined, plan.endsAt)}` : 'No plan');
+  await audit(req, 'Changed user plan', user.email, `${text(before.plan)} → ${text(user.plan)}`);
+  res.json({ user: listedUser(user, await Medicine.countDocuments({ user: user._id, status: 'active' })) });
+});
+
+adminRoutes.get('/users/:id/payments', allow('users.read'), async (req, res) => {
+  const payments = await Payment.find({ user: parse(objectId, req.params.id), status: 'paid' }).sort({ paidAt: -1 }).limit(20).lean();
+  res.json({ payments: payments.map(publicPayment) });
 });
 
 adminRoutes.delete('/users/:id', allow('users.delete'), async (req, res) => {
@@ -256,8 +282,150 @@ adminRoutes.get('/email-health', allow('integrations.read'), async (req, res) =>
 
 adminRoutes.post('/reminders/run', allow('integrations.manage'), limit(5, 5), async (req, res) => {
   const summary = await runReminders();
-  await audit(req, 'Ran reminders by hand', '', `${summary.notifications} notifications, ${summary.emails} emails`);
+  await audit(req, 'Ran reminders by hand', '', `${summary.notifications} notifications, ${summary.emails} emails, ${summary.whatsapp} WhatsApp messages`);
   res.json({ summary });
+});
+
+// ---- Plans -------------------------------------------------------------------------------------
+
+const rupees = z.number('Enter an amount.').min(0, 'Enter 0 or more.').max(1_000_000, 'Enter 10,00,000 or less.').refine((value) => Number(value.toFixed(2)) === value, 'Use at most 2 decimal places.');
+const allowances = {
+  shelfLimit: z.number('Enter how many medicines fit.').int('Enter a whole number.').min(1, 'Enter 1 or more.').max(MAX_SHELF, `Enter ${MAX_SHELF} or less.`),
+  reminderEmails: z.number('Enter how many emails.').int('Enter a whole number.').min(1, 'Enter 1 or more.').max(20, 'Enter 20 or less.'),
+  whatsapp: z.boolean(),
+};
+const planSchema = z.object({
+  shelfLimit: allowances.shelfLimit.default(MAX_SHELF),
+  reminderEmails: allowances.reminderEmails.default(1),
+  whatsapp: allowances.whatsapp.default(false),
+  name: z.string().trim().min(1, 'Enter the plan name.').max(60),
+  description: z.string().trim().max(300).default(''),
+  features: z.array(z.string().trim().min(1).max(120, 'Keep each feature under 120 characters.')).max(20, 'Add up to 20 features.').default([]),
+  badge: z.string().trim().max(24).default(''),
+  prices: z
+    .array(
+      z.object({ months: z.number().refine((months) => PLAN_MONTHS.includes(months), 'Choose 1, 3, 6 or 12 months.'), price: rupees, oldPrice: rupees.nullable().default(null) })
+        .refine(({ price, oldPrice }) => oldPrice === null || oldPrice > price, 'The old price must be more than the price.'),
+    )
+    .min(1, 'Enter a price for at least one duration.')
+    .refine((prices) => new Set(prices.map(({ months }) => months)).size === prices.length, 'Enter each duration once.')
+    .transform((prices) => prices.sort((a, b) => a.months - b.months)),
+  active: z.boolean().default(false),
+  position: z.number('Enter a position.').int('Enter a whole number.').min(1, 'Enter 1 or more.').max(999).default(1),
+});
+const publicPlan = ({ _id, name, description, features, badge, prices, active, position, shelfLimit, reminderEmails, whatsapp }) => ({ id: _id, name, description, features, badge, prices, active, position, ...planAccess({ shelfLimit, reminderEmails, whatsapp }) });
+const accessSummary = ({ shelfLimit, reminderEmails, whatsapp }) => `${shelfLimit} medicines, ${reminderEmails} email${reminderEmails === 1 ? '' : 's'}${whatsapp ? ', WhatsApp' : ''}`;
+const savePlan = async (plan) => {
+  try {
+    return await plan.save();
+  } catch (error) {
+    if (error.code === 11000) throw Object.assign(new ApiError(409, 'Another plan already has this name.'), { field: 'name' });
+    throw error;
+  }
+};
+const findPlan = async (req) => {
+  const plan = await Plan.findById(parse(objectId, req.params.id));
+  if (!plan) throw notFound('Plan');
+  return plan;
+};
+const planSummary = ({ active, prices, shelfLimit, reminderEmails, whatsapp }) => `${active ? 'Active' : 'Off'}. ${accessSummary({ shelfLimit, reminderEmails, whatsapp })}. ${prices.map(({ months, price }) => `${months} mo: ₹${price}`).join(', ')}`;
+
+adminRoutes.get('/plans', allow('plans.manage'), async (req, res) => {
+  const plans = await Plan.find().sort({ position: 1, createdAt: 1 }).lean();
+  res.json({ plans: plans.map(publicPlan), free: await freeAccess() });
+});
+
+/** What people without a plan may do. */
+adminRoutes.put('/free-plan', allow('plans.manage'), async (req, res) => {
+  const body = parse(z.object(allowances), req.body);
+  await Allowance.findByIdAndUpdate('free', { $set: body }, { upsert: true });
+  await audit(req, 'Changed free limits', '', accessSummary(body));
+  res.json({ free: await freeAccess() });
+});
+
+adminRoutes.post('/plans', allow('plans.manage'), async (req, res) => {
+  const plan = await savePlan(new Plan(parse(planSchema, req.body)));
+  await audit(req, 'Created plan', plan.name, planSummary(plan));
+  res.status(201).json({ plan: publicPlan(plan) });
+});
+
+adminRoutes.put('/plans/:id', allow('plans.manage'), async (req, res) => {
+  const body = parse(planSchema, req.body);
+  const plan = await findPlan(req);
+  plan.set(body);
+  await savePlan(plan);
+  await audit(req, 'Changed plan', plan.name, planSummary(plan));
+  res.json({ plan: publicPlan(plan) });
+});
+
+adminRoutes.delete('/plans/:id', allow('plans.manage'), async (req, res) => {
+  const plan = await findPlan(req);
+  const users = await User.countDocuments({ 'plan.plan': plan._id, 'plan.endsAt': { $gt: new Date() } });
+  if (users) throw badRequest(`${users} ${users === 1 ? 'user is' : 'users are'} on this plan. Turn it off instead, so nobody new can take it.`);
+  await plan.deleteOne();
+  await audit(req, 'Deleted plan', plan.name, planSummary(plan));
+  res.status(204).end();
+});
+
+// ---- Coupons -----------------------------------------------------------------------------------
+
+const more = (max) => z.number().int('Enter a whole number.').min(1, 'Enter 1 or more.').max(max).nullable().default(null);
+const couponSchema = z
+  .object({
+    code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_-]{3,30}$/, 'Use 3 to 30 letters, numbers, - or _, without spaces.'),
+    type: z.enum(['percent', 'amount']),
+    value: rupees.refine((value) => value > 0, 'Enter more than 0.'),
+    maxDiscount: rupees.refine((value) => value > 0, 'Enter more than 0.').nullable().default(null),
+    minAmount: rupees.nullable().default(null),
+    plans: z.array(objectId).max(100).default([]),
+    months: z.array(z.number().refine((months) => PLAN_MONTHS.includes(months))).max(4).default([]),
+    endsOn: endDate.nullable().default(null),
+    maxUses: more(1_000_000),
+    perUser: more(1000),
+    active: z.boolean().default(true),
+  })
+  .refine(({ type, value }) => type !== 'percent' || value <= 100, { path: ['value'], message: 'A percentage cannot be over 100.' })
+  .transform((coupon) => ({ ...coupon, maxDiscount: coupon.type === 'percent' ? coupon.maxDiscount : null }));
+const publicCoupon = ({ _id, code, type, value, maxDiscount, minAmount, plans, months, endsOn, maxUses, perUser, active, used }) => ({
+  id: _id, code, type, value, maxDiscount, minAmount, plans, months, endsOn, maxUses, perUser, active, used, expired: Boolean(endsOn && endsOn < todayIn()),
+});
+const couponSummary = ({ active, type, value }) => `${active ? 'Active' : 'Off'}. ${type === 'percent' ? `${value}% off` : `₹${value} off`}`;
+const saveCoupon = async (save) => {
+  try {
+    const coupon = await save();
+    if (!coupon) throw notFound('Coupon');
+    return coupon;
+  } catch (error) {
+    if (error.code === 11000) throw Object.assign(new ApiError(409, 'This code already exists.'), { field: 'code' });
+    throw error;
+  }
+};
+
+adminRoutes.get('/coupons', allow('plans.manage'), async (req, res) => {
+  const coupons = await Coupon.find().sort({ createdAt: -1 }).limit(500).lean();
+  res.json({ coupons: coupons.map(publicCoupon) });
+});
+
+adminRoutes.post('/coupons', allow('plans.manage'), async (req, res) => {
+  const body = parse(couponSchema, req.body);
+  const coupon = await saveCoupon(() => Coupon.create(body));
+  await audit(req, 'Created coupon', coupon.code, couponSummary(coupon));
+  res.status(201).json({ coupon: publicCoupon(coupon) });
+});
+
+adminRoutes.put('/coupons/:id', allow('plans.manage'), async (req, res) => {
+  const body = parse(couponSchema, req.body);
+  const id = parse(objectId, req.params.id);
+  const coupon = await saveCoupon(() => Coupon.findByIdAndUpdate(id, { $set: body }, { returnDocument: 'after', runValidators: true }));
+  await audit(req, 'Changed coupon', coupon.code, couponSummary(coupon));
+  res.json({ coupon: publicCoupon(coupon) });
+});
+
+adminRoutes.delete('/coupons/:id', allow('plans.manage'), async (req, res) => {
+  const coupon = await Coupon.findByIdAndDelete(parse(objectId, req.params.id));
+  if (!coupon) throw notFound('Coupon');
+  await audit(req, 'Deleted coupon', coupon.code, couponSummary(coupon));
+  res.status(204).end();
 });
 
 // ---- Team --------------------------------------------------------------------------------------

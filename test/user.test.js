@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { dates, models, photoForm, providers, start } from './helpers.js';
 import { saveIntegration } from '../src/services/integrations.js';
-import { runReminders } from '../src/services/reminders.js';
+import { prepareReminders, runReminders, scheduleReminders, sendReminders } from '../src/services/reminders.js';
 
 let site;
 before(async () => { site = await start(); });
@@ -135,6 +135,37 @@ test('reminders: 7 day default, one email per run, no repeats', async () => {
   assert.equal((await list()).unread, 2, 'a wider window picks up "Later"');
   await call('POST', '/notifications/read', {});
   assert.equal((await list()).unread, 0);
+});
+
+test('midnight stores, 9 am sends, and neither a sign-in nor a restart sends anything', async () => {
+  const { call } = await site.signUp('nine@example.com');
+  const { id } = await models.User.findOne({ email: 'nine@example.com' });
+  // Saved before its reminder was due, so only the jobs can find it.
+  await models.Medicine.create({ user: id, name: 'Midnight', expiryDate: inDays(7), quantity: 1 });
+  const snoozed = await models.Medicine.create({ user: id, name: 'Snoozed', expiryDate: inDays(6), quantity: 1 });
+  const mail = providers.calls.brevo;
+  mail.length = 0;
+  const waiting = () => models.Notification.countDocuments({ user: id, 'email.status': 'pending' });
+
+  const jobs = await scheduleReminders();
+  const times = jobs.map((job) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(job.getNextRun()));
+  jobs.forEach((job) => job.destroy());
+  assert.deepEqual(times, ['00:00', '09:00']);
+  assert.deepEqual([await waiting(), mail.length], [2, 0], 'starting the server stores, and sends nothing');
+  assert.equal((await prepareReminders()).notifications, 0, 'stored once');
+
+  assert.equal((await call('POST', '/auth/login', { email: 'nine@example.com', password: 'correct-horse' })).status, 200);
+  assert.equal((await call('GET', '/notifications')).body.unread, 2);
+  assert.equal(mail.length, 0, 'signing in sends nothing');
+
+  await call('POST', `/medicines/${snoozed.id}/snooze`, { days: 2 });
+  await sendReminders();
+  await sendReminders();
+  const mine = mail.filter(({ to }) => to[0].email === 'nine@example.com');
+  assert.equal(mine.length, 1);
+  assert.match(mine[0].htmlContent, /Midnight/);
+  assert.doesNotMatch(mine[0].htmlContent, /Snoozed/, 'snoozed after midnight');
+  assert.equal(await waiting(), 0);
 });
 
 test('email codes and password reset', async () => {

@@ -1,6 +1,7 @@
 import { Integration } from '../models/index.js';
 import { decrypt, encrypt } from '../lib/crypto.js';
 import { badRequest, notFound } from '../lib/errors.js';
+import { razorpay } from './razorpay.js';
 import { testVision, THINKING } from './vision.js';
 
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -68,14 +69,17 @@ export const PROVIDERS = {
   },
   whatsapp: {
     name: 'WhatsApp Cloud API',
-    purpose: 'Saved for a later release. No WhatsApp messages are sent yet',
+    purpose: 'Sends reminders on WhatsApp to users whose plan includes them',
     secretLabel: 'Access token',
     keyUrl: 'https://developers.facebook.com/apps',
-    planned: true,
+    optional: true,
+    switchLabel: 'Send WhatsApp reminders',
+    switchHelp: 'Needs a template approved by Meta: type Utility, with the text "Hello {{1}}, your medicine reminder from DawaLok: {{2}}. Check these first: {{3}}. Open your shelf to see all."',
     fields: [
       { key: 'phoneNumberId', label: 'Phone number ID', default: '', pattern: /^\d{5,25}$/ },
-      { key: 'businessAccountId', label: 'Business account ID', default: '', optional: true, pattern: /^\d{5,25}$/ },
-      { key: 'templateName', label: 'Reminder template name', default: '', optional: true, pattern: /^[a-z0-9_]{1,512}$/ },
+      { key: 'businessAccountId', label: 'Business account ID', default: '', optional: true, pattern: /^\d{5,25}$/, help: 'Lets Check connection see if the template is approved.' },
+      { key: 'templateName', label: 'Reminder template name', default: '', pattern: /^[a-z0-9_]{1,512}$/, help: 'As named in WhatsApp Manager.' },
+      { key: 'templateLanguage', label: 'Template language code', default: 'en', pattern: /^[a-z]{2,3}(_[A-Z]{2})?$/, help: 'As chosen for the template, such as en, en_US or hi.' },
     ],
     async check(secret, settings) {
       const res = await fetch(`https://graph.facebook.com/v23.0/${encodeURIComponent(settings.phoneNumberId)}?fields=id`, {
@@ -83,7 +87,28 @@ export const PROVIDERS = {
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) throw new Error(`Meta rejected the token or phone number ID (status ${res.status}).`);
-      return 'Token and phone number ID work.';
+      if (!settings.businessAccountId) return 'Token and phone number ID work. The template was not checked.';
+      const list = await fetch(`https://graph.facebook.com/v23.0/${settings.businessAccountId}/message_templates?fields=name,status,language&limit=100&name=${encodeURIComponent(settings.templateName)}`, {
+        headers: { authorization: `Bearer ${secret}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!list.ok) throw new Error(`The phone number works, but Meta refused the business account ID (status ${list.status}).`);
+      const { data = [] } = await list.json();
+      const template = data.find(({ name, language }) => name === settings.templateName && language === settings.templateLanguage);
+      if (!template) throw new Error(`No template named ${settings.templateName} in language ${settings.templateLanguage} was found.`);
+      if (template.status !== 'APPROVED') throw new Error(`The template is not approved yet. Its status is ${template.status.toLowerCase()}.`);
+      return 'Everything works, and the template is approved.';
+    },
+  },
+  razorpay: {
+    name: 'Razorpay',
+    purpose: 'Takes payments for plans, on Razorpay\'s own secure page',
+    secretLabel: 'Key secret',
+    keyUrl: 'https://dashboard.razorpay.com/app/website-app-settings/api-keys',
+    fields: [{ key: 'keyId', label: 'Key ID', default: '', pattern: /^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, help: 'Starts with rzp_test_ for trying it out, or rzp_live_ for real payments.' }],
+    async check(secret, settings) {
+      await razorpay({ secret, settings }, '/payment_links?count=1');
+      return settings.keyId.startsWith('rzp_test_') ? 'Keys work, in test mode. No real money is taken.' : 'Keys work. Payments are live.';
     },
   },
 };

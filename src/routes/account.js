@@ -7,6 +7,8 @@ import { ApiError, badRequest } from '../lib/errors.js';
 import { limit, parse } from '../middleware/index.js';
 import { Admin, Medicine, User } from '../models/index.js';
 import { isValidEmailAddress, sendCode } from '../services/email.js';
+import { accessOf } from '../services/access.js';
+import { whatsappNumber } from '../services/whatsapp.js';
 import { deleteUserData } from '../services/users.js';
 import { createDueNotifications } from '../services/reminders.js';
 import { RESEND_COOLDOWN_MS, assertNotLocked, code as otpCode, cooldownSecondsLeft, email as emailSchema, issueCode, newPassword, publicUser, redeemCode } from './auth.js';
@@ -152,6 +154,64 @@ accountRoutes.post('/email/verify', limit(10, 15), async (req, res) => {
   user.emailVerified = true;
   await user.save();
   res.json({ user: publicUser(user) });
+});
+
+// ---- Who else gets the reminders ---------------------------------------------------------------
+
+const fieldError = (error, field) => Object.assign(error, { field });
+async function assertEmailRoom(user, email) {
+  const { reminderEmails } = await accessOf(user);
+  const extra = user.extraEmails ?? [];
+  if (email === user.email || extra.includes(email)) throw fieldError(badRequest('This address already gets your reminders.'), 'email');
+  if (extra.length + 1 >= reminderEmails) throw new ApiError(403, `Your plan allows ${reminderEmails} reminder email${reminderEmails === 1 ? '' : 's'}, counting your own.`, 'email_limit');
+}
+
+/** The other person gets a code and passes it on, so nobody is mailed reminders they did not agree to. */
+accountRoutes.post('/reminder-emails/send-otp', limit(10, 15), async (req, res) => {
+  const { email } = parse(z.object({ email: emailSchema }), req.body);
+  const user = await User.findById(req.user._id).select('+code');
+  await assertEmailRoom(user, email);
+  if (!(await isValidEmailAddress(email))) throw fieldError(badRequest('Enter a valid, real email address.'), 'email');
+  assertNotLocked(user);
+  const wait = cooldownSecondsLeft(user, 'reminder_email');
+  if (wait > 0) throw new ApiError(429, `Please wait ${wait}s before asking for another code.`, 'cooldown', { retryAfterSeconds: wait });
+  let sent;
+  try {
+    sent = await issueCode(user, 'reminder_email', email);
+  } catch (error) {
+    console.error('Reminder email OTP failed:', error.message);
+    throw new ApiError(502, 'Could not send the code right now. Please try again.', 'email_failed');
+  }
+  if (!sent) throw new ApiError(503, 'Email service is not configured yet.', 'email_off');
+  res.json({ sent: true, email, retryAfterSeconds: Math.ceil(RESEND_COOLDOWN_MS / 1000) });
+});
+
+accountRoutes.post('/reminder-emails', limit(20, 15), async (req, res) => {
+  const body = parse(z.object({ code: otpCode }), req.body);
+  const current = await User.findById(req.user._id).select('+code');
+  const email = current.code?.purpose === 'reminder_email' ? current.code.pendingEmail : '';
+  const user = await redeemCode(req.user._id, 'reminder_email', body.code);
+  if (!email) throw badRequest('That code is wrong or has expired. Ask for a new one.', 'bad_code');
+  await assertEmailRoom(user, email);
+  user.extraEmails = [...(user.extraEmails ?? []), email];
+  await user.save();
+  res.status(201).json({ emails: user.extraEmails });
+});
+
+accountRoutes.delete('/reminder-emails', async (req, res) => {
+  const { email } = parse(z.object({ email: z.string().max(200) }), req.body);
+  const user = await User.findByIdAndUpdate(req.user._id, { $pull: { extraEmails: email } }, { returnDocument: 'after' });
+  res.json({ emails: user.extraEmails ?? [] });
+});
+
+accountRoutes.put('/whatsapp', limit(20, 5), async (req, res) => {
+  const body = parse(z.object({ on: z.boolean(), number: z.string().trim().max(30).default('') }), req.body);
+  const number = body.number ? whatsappNumber(body.number) : '';
+  if (number === null || (body.on && !number)) throw fieldError(badRequest('Enter a WhatsApp number, such as 98100 12345.'), 'number');
+  // Turning it off always works, also after the plan has ended.
+  if (body.on && !(await accessOf(req.user)).whatsapp) throw new ApiError(403, 'Your plan does not include WhatsApp reminders.', 'not_in_plan');
+  await User.updateOne({ _id: req.user._id }, { $set: { whatsapp: { on: body.on, number } } });
+  res.json({ on: body.on, number });
 });
 
 accountRoutes.post('/delete/send-otp', limit(10, 15), sendOwnCode('delete'));

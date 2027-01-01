@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import mongoose from 'mongoose';
 import { app, setLastDbError } from './app.js';
 import { config } from './config.js';
+import { scheduleBilling } from './services/billing.js';
 import { indexOldMedicines } from './services/discovery.js';
 import { scheduleReminders } from './services/reminders.js';
 
@@ -81,6 +82,7 @@ async function connectMongo() {
 if (await connectMongo()) {
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   scheduleReminders();
+  scheduleBilling();
   indexOldMedicines().then((count) => count && console.log(`Made ${count} medicines searchable.`), (error) => console.error('Preparing medicine search failed:', error.message));
 }
 

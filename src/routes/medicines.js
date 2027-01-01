@@ -7,6 +7,7 @@ import { limit, objectId, parse } from '../middleware/index.js';
 import { Image, Medicine, Notification, Scan, User } from '../models/index.js';
 import { AGENT, evaluateSeen } from '../agent/index.js';
 import { attachImages, preparePhoto } from '../services/images.js';
+import { assertRoom, withRoom } from '../services/access.js';
 import { createDueNotifications } from '../services/reminders.js';
 import { FORMS, loadVision, readMedicine } from '../services/vision.js';
 
@@ -41,6 +42,7 @@ const agentLinesSchema = z.array(z.array(z.array(ocrLineSchema).max(300)).max(4)
 
 scanRoutes.post('/', limit(20, 1, perUser), upload.array('photos', 3), async (req, res) => {
   if (!req.files?.length) throw badRequest('Add at least one photo.');
+  await assertRoom(req.user); // Before anything is read: an outside reader costs money.
   const vision = await loadVision();
   const photos = await Promise.all(req.files.map((file) => preparePhoto(file.buffer, { forReading: Boolean(vision) })));
   const saved = await Image.insertMany(photos.map((photo) => ({ user: req.user._id, data: photo.forStorage })));
@@ -152,8 +154,10 @@ const present = (medicine, today) => {
 };
 
 async function addMedicine(user, document, imageIds, source) {
-  const images = await attachImages(user._id, imageIds);
-  const medicine = await Medicine.create({ ...document, user: user._id, images, source });
+  const medicine = await withRoom(user, async () => {
+    const images = await attachImages(user._id, imageIds);
+    return Medicine.create({ ...document, user: user._id, images, source });
+  });
   await createDueNotifications(user, [medicine]);
   return medicine;
 }
@@ -200,14 +204,16 @@ medicineRoutes.put('/:id', async (req, res) => {
   const body = parse(medicineSchema, req.body);
   const medicine = await findOwned(req);
   const before = medicine.expiryDate;
+  const wasFinished = medicine.status === 'finished';
   medicine.set(toDocument(body));
   medicine.status = medicine.quantity > 0 ? 'active' : 'finished';
   if (medicine.expiryDate !== before) {
     // Reminders about the old date are now wrong.
     medicine.snoozedUntil = null;
-    await Notification.deleteMany({ medicine: medicine._id });
   }
-  await medicine.save();
+  // Putting a finished medicine back takes a place again.
+  await (wasFinished && medicine.status === 'active' ? withRoom(req.user, () => medicine.save()) : medicine.save());
+  if (medicine.expiryDate !== before) await Notification.deleteMany({ medicine: medicine._id });
   await createDueNotifications(req.user, [medicine]);
   reply(req, res, medicine);
 });

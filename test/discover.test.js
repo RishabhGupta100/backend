@@ -171,6 +171,8 @@ test('standing at the store fills in the address and sets the position', async (
   assert.equal((await call('POST', '/store/address', { lat: 0, lng: 0 })).body.place, null);
   const { place } = (await call('POST', '/store/address', spot)).body;
   assert.deepEqual(place, { address: '4 Ring Road, Saket', city: 'Delhi', pincode: '110017' });
+  const unnamed = (await call('POST', '/store/address', { lat: 26.43, lng: 80.33 })).body.place;
+  assert.deepEqual(unnamed, { address: 'Kidwai Nagar', city: 'Kanpur', pincode: '208011' }, 'an unnamed street still gives the locality');
   assert.equal((await call('GET', '/store')).body.store.address, '', 'looking up saves nothing');
 
   const saved = await call('PUT', '/store', { visible: false, name: '', ...place, pin: spot });
