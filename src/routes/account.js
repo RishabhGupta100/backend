@@ -14,7 +14,7 @@ import { createDueNotifications } from '../services/reminders.js';
 import { RESEND_COOLDOWN_MS, assertNotLocked, code as otpCode, cooldownSecondsLeft, email as emailSchema, issueCode, newPassword, publicUser, redeemCode } from './auth.js';
 
 export const accountRoutes = Router();
-
+ 
 const profile = z
   .object({
     name: z.string().trim().min(1, 'Enter your name.').max(80),
