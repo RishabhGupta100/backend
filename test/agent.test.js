@@ -2,7 +2,7 @@ import './env.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { evaluateSeen } from '../src/agent/index.js';
-import { parsePack, readDate } from '../src/agent/parse.js';
+import { parsePack, readDate, shelfLife } from '../src/agent/parse.js';
 
 const line = (text, height = 0.05, score = 0.98) => ({ text, score, height, turn: 0, y: 0, x: [0, 1], box: { left: 0, right: 1, top: 0, bottom: 0.1 } });
 /** Puts lines one under the other, as on a pack. */
@@ -39,6 +39,24 @@ test('labels, tables and traps', () => {
   assert.equal(read('Mfg 05/2026', 'Best before 24 months').expiryDate, '2028-04', 'the month of manufacture counts');
 });
 
+test('shelf life printed instead of an expiry date', () => {
+  for (const [text, months] of [
+    ['Best before 24 months from manufacture', 24], ['Best Use before date - 24 months from MFD', 24], ['Rest Usebefore date-24monthsfrom MFD', 24],
+    ['BEST BEFORE THREE YEARS', 36], ['Shelf life of this product: 18 months', 18], ['24 (Twenty four) months from the date of manufacture', 24], ['36 months from packaging', 36],
+    ['Use within 1 month of opening', undefined], ['Once opened, use within 6 months', undefined], ['Keep out of reach of children', undefined],
+    ['Use within 1 month after opening. Best before 24 months', 24],
+  ]) assert.equal(shelfLife(text)?.months, months, text);
+
+  const powder = read('character before manufactured on (MFD)', 'Best Use before date - 24 months from MFD', 'B.NO.11/11/26C6F;~F15/-', 'MFDK11/26:USPF0.30/g');
+  assert.deepEqual([powder.manufactureDate, powder.expiryDate, powder.needsCheck], ['2026-11', '2028-10', true], 'factory letter before the date, and a date as batch number');
+  assert.equal(read('Mfg 15/02/2026', 'Best before 24 months').expiryDate, '2028-02-14', 'a printed day is kept');
+  assert.equal(read('Mfg 05/2026', 'Use within 1 month of opening').expiryDate, '');
+  const clear = read('MFG 03/2026', 'EXP 02/2028', 'Best before 24 months');
+  assert.deepEqual([clear.expiryDate, clear.needsCheck], ['2028-02', false], 'a clear expiry date comes first');
+  assert.equal(read('MFG 03/2026', line('EXP 02/2023', 0.05, 0.6), 'Best before 24 months').expiryDate, '2028-02', 'a doubtful one does not');
+  assert.equal(read('B.NO. 11/11/26', 'MRP 75').expiryDate, '');
+});
+
 /** A piece of text at a place on the pack: [text, left, y, height, turn]. */
 const at = (...pieces) => parsePack([{ photo: 0, lines: pieces.map(([text, left, y, height = 0.02, turn = 0]) => ({ ...line(text, height), x: [left, left + text.length * height * 0.5], y, turn })) }]).fields;
 
@@ -54,6 +72,9 @@ test('layouts seen on real packs', () => {
 
   const shifted = at(['Lot No.:', 0, 0.346, 0.023], ['08/08/26', 0.11, 0.36, 0.025], ['Pkd.:', 0, 0.371, 0.022], ['30/01/28', 0.11, 0.39, 0.024], ['Use By:', 0, 0.4, 0.024]);
   assert.deepEqual([shifted.manufactureDate, shifted.expiryDate, shifted.batchNo], ['2026-08-08', '2028-01-30', ''], 'values printed out of line with labels');
+
+  const lower = at(['Batch No.', 1.69, 0.076, 0.092], ['Mfg. Date', 1.69, 0.231, 0.101], ['Expiry Date', 1.69, 0.383, 0.089], ['M.R.P.', 1.69, 0.53, 0.092], ['TT-578', 2.3, 0.158, 0.076], ['06/26', 2.3, 0.27, 0.07], ['05/28', 2.3, 0.37, 0.07], ['152.00', 2.4, 0.47, 0.07]);
+  assert.deepEqual([lower.batchNo, lower.manufactureDate, lower.expiryDate, lower.mrp], ['TT-578', '2026-06', '2028-05', 152], 'values half a line lower than labels');
 
   const years = at(['Mfg.Date', 0.31, 0.563, 0.014], ['05/2024', 0.42, 0.56, 0.022], ['Exp.Date:5Yearsfromthedateofmfg', 0.31, 0.647, 0.015]);
   assert.deepEqual([years.manufactureDate, years.expiryDate, years.needsCheck], ['2024-05', '2029-04', true], 'life in years');

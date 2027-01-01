@@ -36,7 +36,7 @@ export function readDate(text) {
 
 const DATE_WORD = '(?:\\s*(?:date|dt|on|before))?';
 const LABELS = {
-  expiry: new RegExp(`(?<![A-Z])(?:exp(?!ec|er|os(?!\\d)|or|an|re|la|el)(?:iry|ires|\\.?)?${DATE_WORD}|use\\s*(?:before|by))[\\s.:;,\\-]*`, 'gi'),
+  expiry: new RegExp(`(?<![A-Z])(?:exp(?!ec|er|os(?!\\d)|or|an|re|la|el)(?:iry|ires|\\.?)?${DATE_WORD}|use\\s*(?:before|by)(?:\\s*(?:date|dt))?)[\\s.:;,\\-]*`, 'gi'),
   made: new RegExp(`(?<![A-Z])(?:mf[gd]|manufactur(?:ed|ing)|mfg\\.?\\s*d|pkd)\\.?${DATE_WORD}[\\s.:;,\\-]*`, 'gi'),
 };
 const BATCH_LABEL = '(?<![A-Z])(?:b\\.?\\s*n[oc0]?(?![A-Z])|batch(?:\\s*n[oc0])?|lot(?:\\s*n[oc0])?)[\\s.:;,\\-]*';
@@ -46,7 +46,18 @@ const CODE = /^(?=[A-Z\-/]*\d)[A-Z0-9][A-Z0-9\-/]{2,19}(?![A-Z0-9/%])/i;
 const PRICE = '(\\d{1,6}(?:\\.\\d{1,2})?)(?![\\d/\\-])';
 const MRP = new RegExp(`(?:m\\.?\\s*r\\.?\\s*p|(?<![A-Z])r\\.p)\\.?[^0-9]{0,14}?${PRICE}`, 'i');
 const MRP_ALONE = /m\.?\s*r\.?\s*[pe]\.?[^0-9]{0,8}$/i;
-const SHELF_LIFE = /(?:best\s*before|use\s*(?:within|before)|shelf\s*life|exp(?:iry)?\.?\s*(?:date)?)\D{0,12}(\d{1,2})\s*(month|year)/i;
+const COUNTS = ['one', 'two', 'three', 'four', 'five'];
+const COUNT = `(\\d{1,2}|${COUNTS.join('|')})\\s*(?:\\([^)]{0,15}\\)\\s*)?(month|year|yr)s?`;
+const MADE_WORD = '(?:mf[gd]|manufact|pack(?:ing|ag|ed)|pkd)';
+/** "Best before 24 months", or "24 months from the date of manufacture" without those words. */
+const SHELF_LIVES = [
+  new RegExp(`(?:best\\s*(?:use\\s*)?before|use\\s*(?:within|before)|shelf\\s*life|exp(?:iry|ires)?\\.?\\s*(?:date)?)\\D{0,30}?${COUNT}`, 'gi'),
+  new RegExp(`(?<![\\d/.])${COUNT}\\W*(?:from|after|of)\\W*(?:the\\s*)?(?:(?:date|month)\\s*of\\s*)?${MADE_WORD}`, 'gi'),
+];
+/** "Use within 1 month of opening" says nothing about a closed pack. */
+const ONCE_OPEN = /open|first\s*use|reconstitut/i;
+/** "from MFD" and "manufactured on (MFD)" talk about the date. They are not printed next to it. */
+const IN_A_SENTENCE = /(?:from|after|before|of|the)\W*$|\($/i;
 
 const FORMS = [
   ['injection', /injection|\binj\b|i\.?\s?m\.?\s*use|i\.?\s?v\.?\s*use|infusion/i], ['vial', /\bvial|vaccine/i], ['syrup', /syrup|suspension|oral\s*(?:solution|liquid)|linctus/i],
@@ -56,9 +67,9 @@ const FORMS = [
 const PHARMA = /\b(?:I\.?P|B\.?P|U\.?S\.?P)\b\.?/;
 const GENERIC = /^\(|contains|compos|each\s|^tablets?\s*of|vitamin\s*b|\btablets?\b.*\bI\.?P|I\.?P\.?\s*\d|\d\s*(?:mg|mcg|ml|iu)\b.*(?:\+|&)|hydroch|hydrob|sodium|\bHCI\b|domperidone|metformin/i;
 const COMPANY_WORDS = /pharma|laborator|limited|\bltd|ltd\b|pvt|healthcare|biotech|\blabs?\b|life\s*science|industries/i;
-const NOT_A_NAME = new RegExp(`${COMPANY_WORDS.source}|manufactur|mfg|mfd|mkt|marketed|\\bby\\b|store|storage|keep|protect|warning|schedule|caution|prescription|dosage|direction|directed|lic\\b|licen|batch|\\blot\\b|b\\.?\\s?n[o0]|exp\\b|exp[.:\\d]|expiry|m\\.?r\\.?p|incl|taxes|not\\s|\\buse\\b|before\\s*use|shake|external|indication|best\\s*before|^rx$|net\\s*(?:wt|weight|qty|quantity|content)|www|\\.com|@|website|email|toll|customer|consumer|address|scan|physician|reach\\s*of|registered|trademark|regd|india$|shutterstock|tt?e\\w{0,2}st|^\\W*\\d{6,}\\W*$|dreamstime|istock|alamy|nutri|nutraceutical|excipient|colou?r|excellence|esistan|apsules|citicals|certified|medicines?\\b|supplement|should|swallow|crush|release|^\\W*(?:\\d+\\s*)?(?:tablets?|capsules?|caps?|syrup|drops)\\W*$|eye\\s*drops|eyedrops|temperature|sunlight|moisture`, 'i');
+const NOT_A_NAME = new RegExp(`${COMPANY_WORDS.source}|manufactur|mfg|mfd|mkt|marketed|\\bby\\b|store|storage|keep|protect|warning|schedule|caution|prescription|dosage|direction|directed|lic\\b|licen|batch|\\blot\\b|b\\.?\\s?n[o0]|exp\\b|exp[.:\\d]|expiry|m\\.?r\\.?p|incl|taxes|not\\s|\\buse\\b|before\\s*use|shake|external|indication|best\\s*before|^rx$|net\\s*(?:wt|weight|qty|quantity|content)|www|\\.com|@|website|email|toll|customer|consumer|address|scan|physician|reach\\s*of|registered|trademark|regd|india$|shutterstock|tt?e\\w{0,2}st|^\\W*\\d{6,}\\W*$|(?<!\\d)\\d{3}\\s?\\d{3}(?!\\d)|use\\s*by|dreamstime|istock|alamy|nutri|nutraceutical|excipient|colou?r|excellence|esistan|apsules|citicals|certified|medicines?\\b|supplement|should|swallow|crush|release|^\\W*(?:\\d+\\s*)?(?:tablets?|capsules?|caps?|syrup|drops)\\W*$|eye\\s*drops|eyedrops|temperature|sunlight|moisture`, 'i');
 const MEDICINE_WORDS = /tablet|capsule|syrup|suspension|injection|vaccine|ointment|cream|\bdrops?\b|inhaler|\bvial|ampoule|\bmg\b|\d\s*mg|\bmcg\b|\d\s*ml\b|\bI\.?P\b|\bB\.?P\b|\bU\.?S\.?P\b|\bRx\b|schedule\s*h|ayurvedic|eye\s*drops|prescription|dosage|physician|medical practitioner|pharma/i;
-const COMPANY = /(?:manufactured|mfd|mfg|mkt|mktd|marketed)\.?\s*(?:&\s*marketed\s*)?(?:in\s*india\s*)?by\s*[:.\-]?\s*(.+)/i;
+const COMPANY = /(?:manufactured|mfd|mfg|mkt|mktd|marketed)\.?\s*(?:&\s*marketed\s*)?(?:in\s*india\s*)?by\s*[:.\-]?\s*(.*[A-Z]{3}.*)/i;
 
 /** Puts back spaces the reader dropped: "PANTODAC40" becomes "PANTODAC 40". */
 const spaced = (text) => text.replace(/([A-Za-z]{3,})(\d)/g, '$1 $2').replace(/(\d)(mg|ml|mcg)\b/gi, '$1 $2').replace(/\s+/g, ' ').trim();
@@ -87,6 +98,9 @@ function squeezed(text) {
   return match && { value: `20${match[2]}-${match[1]}`, length: 4, fixed: true };
 }
 
+/** Some makers use a date as the batch number: "B.NO. 11/11/26". */
+const isBatch = (text, at) => BATCH_ALONE.test(text.slice(0, at));
+
 function findDates(pieces) {
   const found = { expiry: [], made: [] };
   const bare = [];
@@ -98,15 +112,16 @@ function findDates(pieces) {
       for (const label of text.matchAll(LABELS[kind])) {
         const at = label.index + label[0].length;
         const rest = text.slice(at);
-        const date = readDate(rest) ?? squeezed(rest);
+        // "MFD K11/26": the letter says which factory made it.
+        const date = readDate(rest) ?? squeezed(rest) ?? (kind === 'made' && /^[A-Z]\s?\d/.test(rest) ? readDate(rest.slice(1).trimStart()) : null);
         if (date) {
           found[kind].push({ ...date, line, sure: !date.fixed });
           taken.push(at);
-        } else if (!/^\s*(?:lic|by|in\b|\d+\s*(?:month|year))/i.test(rest)) bare.push({ kind, at: label.index, line });
+        } else if (!/^\s*(?:lic|by|in\b|\d+\s*(?:month|year))/i.test(rest) && !IN_A_SENTENCE.test(text.slice(0, label.index))) bare.push({ kind, at: label.index, line });
       }
     }
     if (/lic/i.test(text)) continue;
-    for (const date of datesIn(text)) if (!taken.includes(date.at)) free.push({ ...date, line });
+    for (const date of datesIn(text)) if (!taken.includes(date.at) && !isBatch(text, date.at)) free.push({ ...date, line });
   }
   // Labels in one column or row, values in another. Same number of both: they belong together in that order.
   const order = (a, b) => a.line.turn - b.line.turn || (sameRow(a.line, b.line) ? a.line.x[0] - b.line.x[0] || a.at - b.at : a.line.y - b.line.y);
@@ -125,6 +140,21 @@ function findDates(pieces) {
   return found;
 }
 
+/** How many months the pack keeps, when it prints that instead of an expiry date: { months, words }. */
+export function shelfLife(text) {
+  for (const pattern of SHELF_LIVES) {
+    for (const match of text.matchAll(pattern)) {
+      const after = text.slice(match.index + match[0].length).slice(0, 30);
+      if (ONCE_OPEN.test(match[0]) || ONCE_OPEN.test(after) || /open\w*[\s,:]*$/i.test(text.slice(0, match.index))) continue;
+      const count = Number(match[1]) || COUNTS.indexOf(match[1].toLowerCase()) + 1;
+      const unit = /^m/i.test(match[2]) ? 'month' : 'year';
+      const months = count * (unit === 'year' ? 12 : 1);
+      if (months >= 1 && months <= 120) return { months, words: `${count} ${unit}${count === 1 ? '' : 's'}` };
+    }
+  }
+  return null;
+}
+
 /** "030127" with no label or marks: day, month, year. Only used when a person will check it. */
 function sixDigits(text) {
   const match = /^(\d{2})(\d{2})(\d{2})$/.exec(text.trim());
@@ -135,18 +165,23 @@ function sixDigits(text) {
 /** The two dates on a pack without labels, or null when there are more or fewer. */
 function unlabelled(lines) {
   const usable = lines.filter((line) => !/lic/i.test(line.text));
-  for (const find of [(text) => datesIn(separated(text)), sixDigits]) {
+  for (const find of [(line) => datesIn(separated(line)).filter((date) => !isBatch(separated(line), date.at)), sixDigits]) {
     const dates = usable.flatMap((line) => find(line.text).map((date) => ({ ...date, line, sure: false }))).sort((a, b) => (a.value < b.value ? -1 : 1));
     if (new Set(dates.map((date) => date.value)).size === 2) return { early: dates[0], late: dates.at(-1) };
   }
   return null;
 }
 
-/** Packs count the month of manufacture: made 03/2026 with 24 months of life prints EXP 02/2028. */
-const addMonths = (month, count) => {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1 + count, 1)).toISOString().slice(0, 7);
-};
+/**
+ * The expiry date worked out from the manufacturing date. Packs count the month or day of manufacture:
+ * made 03/2026 with 24 months of life prints EXP 02/2028, and made 15/02/2026 prints EXP 14/02/2028.
+ */
+function lastDate(made, months) {
+  const [y, m, d] = made.split('-').map(Number);
+  if (!d) return new Date(Date.UTC(y, m - 2 + months, 1)).toISOString().slice(0, 7);
+  const lastDay = new Date(Date.UTC(y, m + months, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(d - 1, lastDay))).toISOString().slice(0, 10);
+}
 
 /** The value seen most often, and whether every reading of it agrees. */
 function pick(candidates) {
@@ -232,7 +267,11 @@ function findBatch(lines) {
   const numbers = lines.filter((line) => /^\d{3,12}$/.test(line.text));
   for (const label of lines) {
     if (!BATCH_ALONE.test(label.text)) continue;
-    const value = nextTo(label, [...codes, ...numbers]);
+    // Values are often printed half a line lower than their labels.
+    const lower = () => codes
+      .filter((line) => line.turn === label.turn && /[A-Z-]/i.test(line.text) && line.x[0] >= label.x[1] && Math.abs(line.y - label.y) < 1.3 * label.height)
+      .sort((a, b) => Math.abs(a.y - label.y) - Math.abs(b.y - label.y) || a.x[0] - b.x[0])[0];
+    const value = nextTo(label, [...codes, ...numbers]) ?? lower();
     if (value) return CODE.exec(separated(value.text))[0].toUpperCase();
   }
   return '';
@@ -266,13 +305,18 @@ export function parsePack(pages) {
   let expiry = pick(dates.expiry);
   const reasons = [];
 
+  const life = made && shelfLife(text);
+  const workedOut = life && lastDate(made.value, life.months);
+  // A doubtful expiry date gives way to the one worked out, unless they are the same.
+  if (expiry && workedOut && (expiry.conflict || !expiry.sure || expiry.line.score < 0.88) && expiry.value.slice(0, 7) !== workedOut.slice(0, 7)) expiry = null;
   if (!expiry) {
-    const life = SHELF_LIFE.exec(text);
     // Two dates and no readable label: the later one is almost always the expiry.
     const pairs = pages.map((page) => unlabelled(page.lines.map((line) => ({ ...line, photo: page.photo })))).filter(Boolean);
-    if (life && made) {
-      expiry = { value: addMonths(made.value.slice(0, 7), Number(life[1]) * (/year/i.test(life[2]) ? 12 : 1) - 1), line: lines.find((line) => SHELF_LIFE.test(line.text)) ?? made.line };
-      reasons.push(`The expiry date was worked out from "${life[1]} ${life[2].toLowerCase()}s" on the pack.`);
+    if (workedOut) {
+      // The picture shown to the person is of the manufacturing date, because that is what must be right.
+      expiry = { value: workedOut, line: made.line };
+      reasons.push(`The expiry date was worked out: manufacturing date plus "${life.words}" printed on the pack.`);
+      if (made.conflict || !made.sure || made.line.score < 0.88) reasons.push('The manufacturing date is hard to read. Check it too.');
     } else if (pairs.length) {
       expiry = pick(pairs.map((pair) => pair.late));
       made ??= pick(pairs.map((pair) => pair.early));
